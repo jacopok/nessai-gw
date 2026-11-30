@@ -3424,9 +3424,20 @@ class ReferenceEpoch:
         Grid size of the search (default 97).
     tolerance : float, optional
         Relative spread reduction needed to move (default 0.05).
+    hours : float, optional
+        Initial epoch, hours before the merger (default 0: the merger).
+    fixed : bool, optional
+        Never move (:meth:`choose` returns ``False``): the epoch stays at
+        ``hours``, e.g. one chosen once from the fiducial signal's SNR
+        accumulation.  Every move changes the flow's coordinates, and a move
+        costs acceptance even with the flow warm-started.  Default ``False``.
     """
 
-    def __init__(self, merger_gmst, max_hours, n_grid=97, tolerance=0.05):
+    #: whether the epoch never moves (class default for older pickles)
+    fixed = False
+
+    def __init__(self, merger_gmst, max_hours, n_grid=97, tolerance=0.05,
+                 hours=0.0, fixed=False):
         if max_hours <= 0:
             raise ValueError("max_hours must be positive")
         self.merger_gmst = float(merger_gmst)
@@ -3434,7 +3445,10 @@ class ReferenceEpoch:
         self.n_grid = int(n_grid)
         self.tolerance = float(tolerance)
         #: the current epoch, hours before the merger
-        self.hours = 0.0
+        self.hours = float(hours)
+        self.fixed = bool(fixed)
+        if not 0.0 <= self.hours <= self.max_hours:
+            raise ValueError("hours must lie in [0, max_hours]")
 
     #: relative gain of the last move that was held back
     declined = 0.0
@@ -3449,7 +3463,10 @@ class ReferenceEpoch:
     def choose(self, spread, hold=False):
         """Move to the epoch of least ``spread(gmsts) -> spreads``; returns
         whether the epoch moved.  With ``hold`` it stays, and a move that
-        would have been made is recorded as declined."""
+        would have been made is recorded as declined.  A ``fixed`` epoch
+        never moves."""
+        if self.fixed:
+            return False
         hours = np.linspace(0.0, self.max_hours, self.n_grid)
         s = np.asarray(spread(self._gmsts(hours)), dtype=float)
         if not np.isfinite(s).any():
@@ -3697,6 +3714,17 @@ def _make_group_proposal_class(
                     self.reference_epoch = ReferenceEpoch(
                         action.sky_frame_merger_gmst, **reference_epoch
                     )
+                elif reference_epoch.get("fixed", False):
+                    # a resumed run keeps the epoch its flow was trained at
+                    # (jumping to the configured one would be a move), but
+                    # never moves again
+                    epoch = self.reference_epoch
+                    if not epoch.fixed:
+                        logger.info(
+                            "Reference epoch fixed at the resumed %.4f h "
+                            "before merger (configured %.4f h)", epoch.hours,
+                            float(reference_epoch.get("hours", 0.0)))
+                    epoch.fixed = True
                 # a resumed proposal's epoch: the action is rebuilt at the
                 # merger's, and the reparameterisations may be too
                 self._apply_reference_epoch()

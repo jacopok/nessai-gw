@@ -1105,7 +1105,7 @@ def test_et_proposal_with_chirp_distance_and_effective_spin(tmp_path):
 
 
 @requires_group_mixture
-def _reference_epoch_proposal(tmp_path):
+def _reference_epoch_proposal(tmp_path, epoch_kwargs=None):
     """A proposal with ``reference_epoch`` at the merger, and live points
     whose amplitude is sharpest 5 h before it."""
     from nessai.livepoint import numpy_array_to_live_points
@@ -1146,7 +1146,7 @@ def _reference_epoch_proposal(tmp_path):
     kwargs = {"chirp_distance": True, "chirp_distance_k0": 0}
     cls = make_et_group_flow_proposal(
         names, REFERENCE_TIME, n_clusters_max=1,
-        reference_epoch={"max_hours": 8.0}, **kwargs
+        reference_epoch={"max_hours": 8.0, **(epoch_kwargs or {})}, **kwargs
     )
     proposal = cls(
         _StubModel(),
@@ -1159,7 +1159,7 @@ def _reference_epoch_proposal(tmp_path):
     )
     proposal.initialise()
     epoch = proposal.reference_epoch
-    assert epoch.hours == 0.0
+    assert epoch.hours == float((epoch_kwargs or {}).get("hours", 0.0))
     action = proposal.flow.model.prime_space_action
     merger_gmst = action.sky_frame_merger_gmst
 
@@ -1754,3 +1754,43 @@ def test_reference_epoch_discarded_move(tmp_path):
     epoch.declined *= 0.5
     proposal.check_state(live)
     assert abs(epoch.hours - 5.0) < 0.1 and epoch.declined == 0.0
+
+
+def test_reference_epoch_fixed(tmp_path):
+    """A fixed epoch starts where it is configured, frames included, and
+    never moves; a resumed epoch is fixed where it was, not moved to the
+    configured one."""
+    from nessai_gw._geometry import gmst_hours_before
+
+    proposal, live, *_ = _reference_epoch_proposal(
+        tmp_path, {"hours": 2.0, "fixed": True})
+    epoch = proposal.reference_epoch
+    action = proposal.flow.model.prime_space_action
+    target = gmst_hours_before(action.sky_frame_merger_gmst, 2.0)
+    assert action._action.gmst == pytest.approx(target)
+    cd = next(v for v in proposal._reparameterisation.values()
+              if hasattr(v, "log_spread"))
+    assert cd.gmst == pytest.approx(target)
+    # the live points prefer 5 h, but the epoch stays
+    proposal.check_state(live)
+    assert epoch.hours == 2.0 and not proposal.structure_changed
+
+    # a run resumed from before the epoch was fixed
+    epoch.fixed = False
+    epoch.hours = 1.0
+    proposal.initialise()
+    assert proposal.reference_epoch is epoch
+    assert epoch.fixed and epoch.hours == 1.0
+    assert action._action.gmst == pytest.approx(
+        gmst_hours_before(action.sky_frame_merger_gmst, 1.0))
+    proposal.check_state(live)
+    assert epoch.hours == 1.0 and not proposal.structure_changed
+
+
+def test_reference_epoch_hours_bounds():
+    from nessai_gw.group_mixture import ReferenceEpoch
+
+    assert ReferenceEpoch(0.3, 4.0, hours=1.5, fixed=True).choose(
+        lambda g: np.zeros(len(g))) is False
+    with pytest.raises(ValueError):
+        ReferenceEpoch(0.3, 4.0, hours=5.0)
