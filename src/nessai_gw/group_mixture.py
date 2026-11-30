@@ -156,7 +156,6 @@ original one.
 from __future__ import annotations
 
 import copy
-import inspect
 
 import numpy as np
 import torch
@@ -333,9 +332,7 @@ def _detector_frame_basis(
     equivariant under this in-plane rotation (it only shifts ``lambda`` and
     ``psi`` by a constant), but the *fundamental domain* -- detector-frame
     azimuth in ``[0, pi/2)`` -- is not: ``azimuth_offset`` moves the Z4 seams
-    by a fixed amount.  Prefer the data-driven, per-expert seams of
-    :class:`AdaptiveFundamentalDomain`; a non-zero offset is kept for
-    reproducing older runs.
+    by a fixed amount.
     """
     e3 = np.asarray(plane_normal, dtype=float)
     e3 = e3 / np.linalg.norm(e3)
@@ -410,8 +407,7 @@ class TriangularDetectorGroupAction:
         seam: the test becomes
         ``(psi - polarisation_offset) mod pi < pi/2`` (this only changes
         which orbit representative is canonical -- the group action on the
-        physical parameters is unchanged).  Prefer the data-driven, per-expert
-        seams of :class:`AdaptiveFundamentalDomain`.  Default ``0.0``.
+        physical parameters is unchanged).  Default ``0.0``.
     """
 
     parameters = TRIANGULAR_DETECTOR_PARAMETERS
@@ -1382,111 +1378,6 @@ class PrimeSpaceTriangularGroupAction:
         return self._action.in_fundamental_domain(acted)
 
 
-class PrimeSpaceSkyGroupAction:
-    """The eight sky elements of :class:`TriangularDetectorGroupAction`,
-    acting on the sky alone, for the triangle's ``amplitudes`` coordinates.
-
-    The A and E channels' complex amplitudes
-    (:mod:`nessai_gw.reparameterisations.network_amplitudes`) are invariant
-    under the quarter turns about the plane normal and the reflection through
-    the plane, as the data are, and they have already folded the
-    polarisation/phase quarter turn.  What is left acts on the equal-area
-    sky of the detector frame, ``sky_u -> sky_u + k/4 mod 1`` and ``sky_v ->
-    1 - sky_v``, and under the reflection on ``phi_jl`` (shifted by ``pi``,
-    as in :class:`PrimeSpaceTriangularGroupAction`); the amplitudes and
-    ``t_det`` are carried through.  The canonical points are those with
-    ``sky_u in [0, 1/4)`` and ``sky_v <= 1/2`` (``beta >= 0``), as for the
-    full group.
-
-    Parameters
-    ----------
-    action : TriangularDetectorGroupAction
-        The eight-element physical action (no phase factor); only its frame
-        and mode bookkeeping are used.
-    prime_names : list of str
-        The flow's prime-parameter names, in order (re-bound with
-        :meth:`bind`).
-    """
-
-    mode_factor_sizes = [8]
-
-    def __init__(self, action, prime_names):
-        if action.group_size != TRIANGULAR_DETECTOR_GROUP_SIZE:
-            raise ValueError(
-                "PrimeSpaceSkyGroupAction needs the eight-element action "
-                "(no phase_reflection or polarisation_quarter)."
-            )
-        self._action = action
-        self.group_size = action.group_size
-        self.bind(prime_names)
-
-    def __deepcopy__(self, memo):
-        # One action per proposal: the flow model holds it and the proposal
-        # moves its frame (reference epoch) and rebinds it, so a copy of the
-        # model (kept to undo a training or a reset) must not get its own.
-        # A copy of the whole proposal (an i-nessai level) gets its own:
-        # see nessai_gw._ellipse.INDEPENDENT_COPY.
-        return shared_deepcopy(self, memo)
-
-    @property
-    def sky_frame_rotation(self):
-        return self._action.sky_frame_rotation
-
-    @property
-    def sky_frame_merger_gmst(self):
-        return self._action.merger_gmst
-
-    def set_gmst(self, gmst):
-        raise NotImplementedError(
-            "the amplitudes are evaluated at the merger's Earth orientation"
-        )
-
-    def bind(self, prime_names):
-        """(Re)bind to the flow's actual prime-parameter order."""
-        self._prime_names = list(prime_names)
-        names = set(self._prime_names)
-        if not {"sky_u", "sky_v"} <= names:
-            raise RuntimeError(
-                "PrimeSpaceSkyGroupAction needs sky_u / sky_v in the prime "
-                f"parameters; got {self._prime_names}."
-            )
-        self._phi_jl_pair = None
-        self._phi_jl_single = None
-        for pair in (("s1_x", "s1_y"), ("phi_jl_x", "phi_jl_y")):
-            if all(n in names for n in pair):
-                self._phi_jl_pair = pair
-                break
-        else:
-            if "phi_jl_prime" in names:
-                self._phi_jl_single = "phi_jl_prime"
-
-    def __call__(self, point_dict, modes, inverse: bool = False):
-        u = point_dict["sky_u"]
-        modes = torch.as_tensor(modes, device=u.device)
-        if inverse:
-            modes = self._action.invert_modes(modes)
-        k, reflected, _ = self._action.decode_modes(modes)
-        out = dict(point_dict)
-        out["sky_u"] = torch.remainder(u + 0.25 * k.to(u.dtype), 1.0)
-        v = point_dict["sky_v"]
-        out["sky_v"] = torch.where(reflected, 1.0 - v, v)
-        if self._phi_jl_pair is not None:
-            for n in self._phi_jl_pair:
-                out[n] = torch.where(reflected, -point_dict[n], point_dict[n])
-        elif self._phi_jl_single is not None:
-            w = point_dict[self._phi_jl_single]
-            out[self._phi_jl_single] = torch.where(
-                reflected, torch.remainder(w + 2.0, 2.0) - 1.0, w
-            )
-        return {n: out[n] for n in self._prime_names}
-
-    def in_fundamental_domain(self, point_dict):
-        return (
-            (torch.remainder(point_dict["sky_u"], 1.0) < 0.25)
-            & (point_dict["sky_v"] <= 0.5)
-        )
-
-
 _LOG_2PI = float(np.log(2.0 * np.pi))
 _HALF_LOG_2PI = 0.5 * _LOG_2PI
 
@@ -1739,640 +1630,6 @@ AMPLITUDE_ARGUMENT_CIRCLE = (-np.pi, _TWO_PI, (-np.pi, np.pi))
 PRECESSING_SPIN_ANGLE_CIRCLE = AMPLITUDE_ARGUMENT_CIRCLE
 
 
-class PhaseQuarterRecanonicaliser(torch.nn.Module):
-    """Per-expert choice of fundamental domain for the polarisation/phase
-    quarter-turn ``Z4`` -- a ``base_reparam`` for
-    :class:`nessai.flowmodel.group_mixture.DiscreteGroupMixtureFlowWrapper`.
-
-    The prime-space group folds the quarter turn ``(psi, phase) -> (psi +
-    pi/2, phase - pi/2)`` on ``psi`` (``psi in [0, pi/2)``, ``delta_phase =
-    phase + s psi in [0, pi)``, ``s = sign(cos theta_jn)``).  That is the
-    right domain when the likelihood pins ``delta_phase`` and leaves ``psi``
-    free.  Where it instead pins the raw ``phase`` (``psi`` still free -- the
-    plateau regime of a co-sited triangle) the same fold cuts the single
-    ``phase mod pi/2`` band into two parallel ``delta_phase``-vs-``psi``
-    ridges half a period apart, one wrapping.  The other fundamental domain,
-    ``D' = {psi in [0, pi), (phase - c) mod pi in [0, pi/2)}``, turns that
-    into one axis-aligned band.  This module maps canonical points of ``D``
-    onto ``D'`` (a quarter turn where needed plus the shear ``delta -> phase``:
-    unit Jacobian), in the prime coordinates
-
-        psi~' = psi' + k   in [-1, 1)
-        p'    = ((delta' + 1) - s (psi~' + 1) / 2 - c) mod 1   in [0, 1/2)
-
-    and is switched on per expert, each round, when the wrapped-angle spread
-    of ``phase mod pi/2`` is well below that of ``delta_phase`` (each measured
-    as a fraction of its own period), with hysteresis.  ``c`` centres the band
-    in ``[0, 1/2)`` and is only moved when the band drifts ``recentre_tol``
-    off centre, so the frame the base flow sees stays fixed between rounds.
-
-    Out-of-``D'`` inputs to :meth:`inverse` get ``delta' = +1/2`` (``delta =
-    3 pi / 2``), outside ``D``, so the wrapper's truncation rejects them.
-    """
-
-    #: Switch on when spread(phase mod pi/2) / spread(delta_phase) < this.
-    on_ratio = 0.5
-    #: Switch off when the ratio rises above this.
-    off_ratio = 0.8
-    #: Recentre ``c`` when the band centre is further than this from 1/4.
-    recentre_tol = 0.1
-    #: Fewer points than this: keep the current state.
-    min_points = 50
-
-    def __init__(self, param_names=None):
-        super().__init__()
-        self.register_buffer("_enabled", torch.zeros((), dtype=torch.bool))
-        self.register_buffer("_cbar", torch.zeros((), dtype=torch.float64))
-        self._idx = None
-        if param_names is not None:
-            self.bind(param_names)
-
-    def bind(self, param_names):
-        names = list(param_names)
-        need = ("psi_prime", "delta_phase", "theta_jn_prime")
-        missing = [n for n in need if n not in names]
-        if missing:
-            raise RuntimeError(
-                f"PhaseQuarterRecanonicaliser needs {missing} in the prime "
-                f"parameters; got {names}."
-            )
-        self._idx = tuple(names.index(n) for n in need)
-
-    @property
-    def enabled(self):
-        return bool(self._enabled)
-
-    def _parts(self, t):
-        i_psi, i_dp, i_th = self._idx
-        s = torch.where(t[:, i_th] > 0, -1.0, 1.0).to(t.dtype)
-        return t[:, i_psi], t[:, i_dp], s, self._cbar.to(t.dtype)
-
-    def forward(self, t):
-        if not self.enabled:
-            return t
-        a, b, s, cbar = self._parts(t)
-        k = (
-            torch.remainder((b + 1) - s * (a + 1) / 2 - cbar, 1.0) >= 0.5
-        ).to(t.dtype)
-        psi_t = a + k
-        p = torch.remainder((b + 1) - s * (psi_t + 1) / 2 - cbar, 1.0)
-        out = t.clone()
-        out[:, self._idx[0]] = psi_t
-        out[:, self._idx[1]] = p
-        return out
-
-    def inverse(self, t):
-        if not self.enabled:
-            return t
-        psi_t, p, s, cbar = self._parts(t)
-        valid = (psi_t >= -1) & (psi_t < 1) & (p >= 0) & (p < 0.5)
-        a = psi_t - (psi_t >= 0).to(t.dtype)
-        b = torch.remainder(p + cbar + s * (psi_t + 1) / 2, 1.0) - 1
-        b = torch.where(valid, b, torch.full_like(b, 0.5))
-        out = t.clone()
-        out[:, self._idx[0]] = a
-        out[:, self._idx[1]] = b
-        return out
-
-    @staticmethod
-    def _circ(y, period):
-        """(wrapped-angle spread in radians, circular mean in ``y`` units)."""
-        z = np.mean(np.exp(2j * np.pi * y / period))
-        r = max(abs(z), 1e-12)
-        return float(np.sqrt(-2.0 * np.log(r))), float(
-            np.mod(np.angle(z) * period / (2 * np.pi), period)
-        )
-
-    @torch.no_grad()
-    def update(self, t):
-        """Refit on this round's claimed base-frame points ``t`` (in ``D``);
-        return ``True`` if the frame changed."""
-        if t.shape[0] < self.min_points:
-            return False
-        i_psi, i_dp, i_th = self._idx
-        tn = t.detach().cpu().double().numpy()
-        a, b = tn[:, i_psi], tn[:, i_dp]
-        s = np.where(tn[:, i_th] > 0, -1.0, 1.0)
-        p0 = np.mod((b + 1) - s * (a + 1) / 2, 0.5)
-        sp_phase, centre = self._circ(p0, 0.5)
-        sp_delta, _ = self._circ(b + 1, 1.0)
-        ratio = sp_phase / max(sp_delta, 1e-12)
-        was = self.enabled
-        changed = False
-        if not was and ratio < self.on_ratio:
-            self._enabled.fill_(True)
-            self._cbar.fill_(float(np.mod(centre - 0.25, 0.5)))
-            changed = True
-        elif was and ratio > self.off_ratio:
-            self._enabled.fill_(False)
-            changed = True
-        elif was:
-            off = float(np.mod(centre - float(self._cbar), 0.5))
-            if abs(off - 0.25) > self.recentre_tol:
-                self._cbar.fill_(float(np.mod(centre - 0.25, 0.5)))
-                changed = True
-        (logger.info if was != self.enabled else logger.debug)(
-            "Phase-quarter recanon: spread(phase mod pi/2)/spread(delta_phase)"
-            " = %.3f/%.3f = %.3f (on < %.2f, off > %.2f), n=%d, %s%s",
-            sp_phase, sp_delta, ratio, self.on_ratio, self.off_ratio,
-            t.shape[0], "ON" if self.enabled else "off",
-            (" [switched]" if was != self.enabled
-             else " [recentred]" if changed else ""),
-        )
-        return changed
-
-
-class AdaptiveFundamentalDomain(torch.nn.Module):
-    """Per-expert, data-driven choice of fundamental domain -- a
-    ``base_reparam`` for
-    :class:`nessai.flowmodel.group_mixture.DiscreteGroupMixtureFlowWrapper`.
-
-    The group mixture folds every point into one fixed fundamental domain
-    ``D0`` (prime coordinates ``sky_u in [0, 1/4)``, ``sky_v <= 1/2``,
-    ``psi_prime in [-1, 0)``, ``delta_phase in [-1, 0)``).  Its periodic cuts
-    are arbitrary: a posterior peak sitting on one is cut in two and the base
-    flow has to model both halves glued to opposite walls.  This module maps
-    each canonical point to its image in a *shifted* domain whose seams sit
-    where the expert's folded posterior has the least mass, and expresses it
-    in seam-relative coordinates, so the base flow sees the peak whole:
-
-    * sky: ``(sky_u - c_u) mod 1 in [0, 1/4)`` (the Z4 rotation);
-    * polarisation/phase sector, one of two domain families:
-
-      - ``"delta"`` (``delta_phase`` pinned, ``psi`` free):
-        ``(psi' + 1 - c_psi) mod 2 in [0, 1)`` and
-        ``(delta' + 1 - c_delta) mod 2 in [0, 1)``;
-      - ``"phase"`` (raw phase pinned -- the co-sited-triangle plateau
-        regime, see :class:`PhaseQuarterRecanonicaliser`): the quarter turn is
-        folded on the phase instead, ``(phase/pi - c_phase) mod 2 in [0, 1/2)``,
-        ``psi`` kept over its full period (``(psi' + 1 - c_psi) mod 2``),
-        and the ``delta_phase`` slot carries ``(phase/pi - c_phase) mod 2``.
-
-    Any seam positions give a valid fundamental domain (each clause fixes one
-    commuting factor of the group), so the map ``D0 -> D`` is "apply the
-    unique group element taking the point into ``D``" followed by per-
-    coordinate translations (and, for ``"phase"``, a unit shear): unit
-    Jacobian, exact.  The group element is found with the real prime-space
-    action: the sky rotation from ``sky_u`` in closed form, then the four
-    polarisation/phase-sector candidates (brute force over the whole group
-    as a fall-back).  ``inverse`` maps inputs outside the target box to
-    ``delta_phase = +1/2`` (outside ``D0``) so truncation rejects them.
-
-    :meth:`update` (each training round, on the expert's own canonical
-    points) picks the family from the wrapped spreads of ``phase mod pi/2``
-    vs ``delta_phase mod pi`` (``on_ratio`` / ``off_ratio`` hysteresis, only
-    when ``allow_phase_mode``), then each seam at the minimum of a smoothed
-    circular histogram of the corresponding folded coordinate, in the order
-    sky -> polarisation/phase (the latter measured on points already moved to
-    the chosen sky domain).  A seam only moves when the density at its current
-    position exceeds ``move_density`` (relative to uniform) *and*
-    ``move_factor`` times the minimum -- a seam in an empty or flat region is
-    left alone, so the base-flow frame stays fixed between rounds.
-
-    With ``circular_psi_phase`` the base flow sees ``(psi', delta')`` as a
-    torus (each of ``[-1, 0)`` once round a circle), which needs no seams;
-    there, ``allow_phase_mode`` instead picks the torus' basis.  Writing
-    ``x = psi' + 1`` and ``y = s (delta' + 1)`` (mod 1), the ``psi_prime``
-    and ``delta_phase`` slots carry
-
-        a = p x + q y,   b = m x + n y   (mod 1, then shifted to [-1, 0))
-
-    for an integer matrix ``[[p, q], [m, n]]`` of determinant +-1 (exactly
-    the linear maps of the torus onto itself: unit Jacobian, bijective).
-    ``b`` is the combination the expert pins: ``(m, n) = (0, 1)`` is
-    ``delta_phase`` (the identity), ``(1, -2)`` is ``-2 phase/pi``, i.e.
-    ``phase mod pi/2`` (the plateau: two ``delta``-vs-``psi`` ridges half a
-    period apart become one band).  :meth:`update` takes the ``(m, n)`` of
-    :attr:`torus_candidates` whose ``b`` has the least wrapped spread over the
-    expert's points, moving off the current one only when that spread is
-    below ``torus_switch_ratio`` times the current one's.
-    """
-
-    on_ratio = 0.5
-    off_ratio = 0.8
-    n_bins = 64
-    smooth_bins = 2.0
-    move_density = 0.25
-    move_factor = 2.0
-    min_points = 50
-    #: ``(m, n)``, the pinned torus combination ``m x + n y`` (circular mode).
-    torus_candidates = (
-        (0, 1), (1, 0), (1, 1), (1, -1), (1, 2), (1, -2), (2, 1), (2, -1),
-    )
-    torus_switch_ratio = 0.6
-
-    def __init__(self, action, param_names=None, allow_phase_mode=False,
-                 circular_psi_phase=False):
-        super().__init__()
-        self._action = action
-        #: ``psi_prime`` / ``delta_phase`` are angles of a circular base flow
-        #: (:class:`CircularCanonicalTransform`), which needs no seams there:
-        #: keep them at zero and only move the sky seam.
-        self.circular_psi_phase = bool(circular_psi_phase)
-        self.allow_phase_mode = bool(allow_phase_mode)
-        # (c_u, c_psi, c_delta, c_phase) in prime units
-        self.register_buffer("_seams", torch.zeros(4, dtype=torch.float64))
-        self.register_buffer("_phase_mode", torch.zeros((), dtype=torch.bool))
-        self.register_buffer("_seen", torch.zeros((), dtype=torch.bool))
-        # (m, n) of the torus basis (circular mode); (0, 1) is the identity
-        self.register_buffer("_torus", torch.tensor([0, 1], dtype=torch.int64))
-        self._names = None
-        if param_names is not None:
-            self.bind(param_names)
-
-    # -- sky domain of the underlying group ---------------------------------
-    @property
-    def _base(self):
-        return getattr(self._action, "_action", self._action)
-
-    @property
-    def _sky_wedge(self):
-        """Fraction of ``sky_u`` the sky domain spans: 1/4 for the
-        triangle's Z4, 1/8 for a single interferometer's D4h."""
-        return float(getattr(self._base, "sky_wedge", 0.25))
-
-    @property
-    def _theta_half(self):
-        """The group folds ``cos theta_jn >= 0`` (single interferometer with
-        the inclination reflection): ``theta_jn_prime <= 0``."""
-        return bool(getattr(self._base, "inclination_reflection", False))
-
-    @property
-    def _sky_seam_fixed(self):
-        """The sky domain's walls are mirror lines (single interferometer):
-        a shifted wedge is not a fundamental domain, so the sky seam stays 0."""
-        return bool(getattr(self._base, "sky_seam_fixed", False))
-
-    def bind(self, param_names):
-        names = list(param_names)
-        need = ("sky_u", "sky_v", "psi_prime", "delta_phase", "theta_jn_prime")
-        missing = [n for n in need if n not in names]
-        if missing:
-            raise RuntimeError(
-                f"AdaptiveFundamentalDomain needs {missing} in the prime "
-                f"parameters; got {names}."
-            )
-        self._names = names
-        self._iu, self._iv, self._ipsi, self._idp, self._ith = (
-            names.index(n) for n in need
-        )
-
-    # -- state -------------------------------------------------------------
-    def _state(self):
-        return tuple(float(c) for c in self._seams), bool(self._phase_mode)
-
-    def _torus_mn(self):
-        t = getattr(self, "_torus", None)
-        return (0, 1) if t is None else (int(t[0]), int(t[1]))
-
-    def _identity(self):
-        seams, phase = self._state()
-        return not phase and not any(seams) and self._torus_mn() == (0, 1)
-
-    # -- torus basis (circular mode) ---------------------------------------
-    @staticmethod
-    def _torus_matrix(m, n):
-        """``[[p, q], [m, n]]`` of determinant +-1 (identity for (0, 1))."""
-        if m == 0:
-            return ((1, 0), (0, 1)) if n == 1 else ((-1, 0), (0, -1))
-        if m == 1:
-            return ((0, 1), (1, n))
-        if m == 2 and n % 2:
-            return ((1, (n - 1) // 2), (2, n))
-        raise ValueError(f"no unimodular completion coded for (m, n)={(m, n)}")
-
-    def _torus_xy(self, z):
-        """``(x, y)`` in ``[0, 1)`` from the prime ``(psi', delta')``."""
-        x = torch.remainder(z[:, self._ipsi] + 1, 1.0)
-        y = torch.remainder(self._s(z) * (z[:, self._idp] + 1), 1.0)
-        return x, y
-
-    def _torus_forward(self, y_box):
-        mn = self._torus_mn()
-        if mn == (0, 1):
-            return y_box
-        (p, q), (m, n) = self._torus_matrix(*mn)
-        x, yy = self._torus_xy(y_box)
-        out = y_box.clone()
-        out[:, self._ipsi] = torch.remainder(p * x + q * yy, 1.0) - 1
-        out[:, self._idp] = torch.remainder(m * x + n * yy, 1.0) - 1
-        return out
-
-    def _torus_inverse(self, t):
-        mn = self._torus_mn()
-        if mn == (0, 1):
-            return t
-        (p, q), (m, n) = self._torus_matrix(*mn)
-        det = p * n - q * m
-        a = torch.remainder(t[:, self._ipsi] + 1, 1.0)
-        b = torch.remainder(t[:, self._idp] + 1, 1.0)
-        x = torch.remainder(det * (n * a - q * b), 1.0)
-        yy = torch.remainder(det * (-m * a + p * b), 1.0)
-        out = t.clone()
-        out[:, self._ipsi] = x - 1
-        out[:, self._idp] = torch.remainder(self._s(t) * yy, 1.0) - 1
-        return out
-
-    # -- geometry ------------------------------------------------------------
-    def _s(self, z):
-        return torch.where(z[:, self._ith] > 0, -1.0, 1.0).to(z.dtype)
-
-    def _phi_n(self, z):
-        """``phase / pi mod 2`` from the prime ``(psi', delta', theta')``."""
-        return torch.remainder(
-            (z[:, self._idp] + 1) - self._s(z) * (z[:, self._ipsi] + 1) / 2, 2.0
-        )
-
-    def _in_target(self, z, seams, phase_mode):
-        cu, cpsi, cdel, cphi = seams
-        ok = torch.remainder(z[:, self._iu] - cu, 1.0) < self._sky_wedge
-        ok = ok & (z[:, self._iv] <= 0.5)
-        if self._theta_half:
-            ok = ok & (z[:, self._ith] <= 0)
-        if phase_mode:
-            ok = ok & (torch.remainder(self._phi_n(z) - cphi, 2.0) < 0.5)
-        else:
-            ok = ok & (torch.remainder(z[:, self._ipsi] + 1 - cpsi, 2.0) < 1.0)
-            ok = ok & (torch.remainder(z[:, self._idp] + 1 - cdel, 2.0) < 1.0)
-        return ok
-
-    def _act(self, z, modes):
-        d = {n: z[:, i] for i, n in enumerate(self._names)}
-        out = self._action(d, modes, inverse=False)
-        return torch.stack([out[n] for n in self._names], dim=1)
-
-    def _first_in_target(self, z, modes, seams, phase_mode):
-        """Image of each row of ``z`` under the first of the candidate
-        ``modes`` (a list of ``[n]`` tensors, tried in order) that lands in
-        the target domain, and a found mask.  All candidates go through the
-        action in one call: the action is row-wise and its cost is per-call
-        overhead rather than per row."""
-        m, n = len(modes), z.shape[0]
-        cand = self._act(z.repeat(m, 1), torch.cat(modes)).view(m, n, -1)
-        ok = self._in_target(
-            cand.reshape(m * n, -1), seams, phase_mode
-        ).view(m, n)
-        # argmax returns the first maximal index: the first candidate in order
-        first = ok.to(torch.uint8).argmax(dim=0)
-        return cand[first, torch.arange(n, device=z.device)], ok.any(dim=0)
-
-    def _map_to(self, z, seams, phase_mode):
-        """Image of each row of ``z`` in the target domain, and a found mask."""
-        out = z.clone()
-        found = torch.zeros(z.shape[0], dtype=torch.bool, device=z.device)
-        if z.shape[0] == 0:
-            return out, found
-        if not self._sky_seam_fixed:
-            # triangle: the sky Z4 element from sky_u in closed form
-            cu = seams[0]
-            k = torch.remainder(
-                -torch.floor(4.0 * torch.remainder(z[:, self._iu] - cu, 1.0)), 4
-            ).long()
-            cand, found = self._first_in_target(
-                z, [k + 8 * j for j in range(4)], seams, phase_mode
-            )
-            out[found] = cand[found]
-        if not bool(found.all()):
-            rest = (~found).nonzero(as_tuple=True)[0]
-            cand, fr = self._first_in_target(
-                z[rest],
-                [
-                    torch.full_like(rest, g)
-                    for g in range(self._base.group_size)
-                ],
-                seams,
-                phase_mode,
-            )
-            out[rest[fr]] = cand[fr]
-            found[rest] = fr
-        return out, found
-
-    def _to_box(self, z, seams, phase_mode):
-        cu, cpsi, cdel, cphi = seams
-        y = z.clone()
-        y[:, self._iu] = torch.clamp(
-            torch.remainder(z[:, self._iu] - cu, 1.0),
-            max=self._sky_wedge * (1 - 1e-7),
-        )
-        y[:, self._ipsi] = torch.remainder(z[:, self._ipsi] + 1 - cpsi, 2.0) - 1
-        if phase_mode:
-            y[:, self._idp] = torch.remainder(self._phi_n(z) - cphi, 2.0)
-        else:
-            y[:, self._idp] = torch.remainder(z[:, self._idp] + 1 - cdel, 2.0) - 1
-        return y
-
-    def _box_valid(self, y, phase_mode):
-        u, v = y[:, self._iu], y[:, self._iv]
-        a, b = y[:, self._ipsi], y[:, self._idp]
-        ok = (u >= 0) & (u < self._sky_wedge) & (v >= 0) & (v <= 0.5)
-        if self._theta_half:
-            ok = ok & (y[:, self._ith] <= 0)
-        if phase_mode:
-            return ok & (a >= -1) & (a < 1) & (b >= 0) & (b < 0.5)
-        return ok & (a >= -1) & (a < 0) & (b >= -1) & (b < 0)
-
-    def _from_box(self, y, seams, phase_mode):
-        cu, cpsi, cdel, cphi = seams
-        z = y.clone()
-        z[:, self._iu] = torch.remainder(y[:, self._iu] + cu, 1.0)
-        psi = torch.remainder(y[:, self._ipsi] + 1 + cpsi, 2.0) - 1
-        z[:, self._ipsi] = psi
-        if phase_mode:
-            z[:, self._idp] = torch.remainder(
-                y[:, self._idp] + cphi + self._s(y) * (psi + 1) / 2, 2.0
-            ) - 1
-        else:
-            z[:, self._idp] = torch.remainder(y[:, self._idp] + 1 + cdel, 2.0) - 1
-        return z
-
-    # -- base_reparam interface ---------------------------------------------
-    def forward(self, canon):
-        if self._identity():
-            return canon
-        seams, phase = self._state()
-        z, _ = self._map_to(canon, seams, phase)
-        return self._torus_forward(self._to_box(z, seams, phase))
-
-    def inverse(self, y):
-        if self._identity():
-            return y
-        seams, phase = self._state()
-        y = self._torus_inverse(y)
-        valid = self._box_valid(y, phase)
-        z = self._from_box(y, seams, phase)
-        canon, found = self._map_to(z, (0.0, 0.0, 0.0, 0.0), False)
-        bad = ~(valid & found)
-        if bool(bad.any()):
-            canon[bad, self._idp] = 0.5
-        return canon
-
-    # -- seam / family choice ------------------------------------------------
-    @staticmethod
-    def _circ_spread(y, period):
-        z = np.mean(np.exp(2j * np.pi * y / period))
-        return float(np.sqrt(-2.0 * np.log(max(abs(z), 1e-12))))
-
-    def _density(self, vals, period):
-        """Smoothed circular histogram (mean 1) on ``n_bins`` bin centres."""
-        n = self.n_bins
-        h, _ = np.histogram(np.mod(vals, period), bins=n, range=(0.0, period))
-        k = np.arange(n) - n // 2
-        ker = np.exp(-0.5 * (k / self.smooth_bins) ** 2)
-        ker = np.roll(ker / ker.sum(), -(n // 2))
-        dens = np.real(np.fft.ifft(np.fft.fft(h) * np.fft.fft(ker)))
-        return dens / max(dens.mean(), 1e-300)
-
-    def _choose_seam(self, vals, period, current, force=False):
-        dens = self._density(vals, period)
-        n = self.n_bins
-        i_min = int(np.argmin(dens))
-        best = (i_min + 0.5) * period / n
-        i_cur = int(np.floor(np.mod(current, period) / period * n)) % n
-        d_cur = float(dens[i_cur])
-        if force or (
-            d_cur > self.move_density
-            and d_cur > self.move_factor * float(dens[i_min])
-        ):
-            return best, d_cur, float(dens[i_min])
-        return float(current), d_cur, float(dens[i_min])
-
-    def _update_torus(self, z):
-        """Pick the torus basis off the expert's points ``z`` (canonical,
-        in the current sky domain); return a note for the retrain summary."""
-        x, y = (v.double().cpu().numpy() for v in self._torus_xy(z))
-        spread = {
-            mn: self._circ_spread(mn[0] * x + mn[1] * y, 1.0)
-            for mn in self.torus_candidates
-        }
-        cur = self._torus_mn()
-        sp_cur = spread.get(cur)
-        if sp_cur is None:
-            sp_cur = self._circ_spread(cur[0] * x + cur[1] * y, 1.0)
-        best = min(spread, key=spread.get)
-        new = cur
-        if best != cur and spread[best] < self.torus_switch_ratio * sp_cur:
-            new = best
-        self._torus.copy_(torch.tensor(new, dtype=torch.int64))
-        logger.debug(
-            "Adaptive domain: torus spreads %s; current %s, now %s, n=%d",
-            ", ".join(f"{k}: {v:.3f}" for k, v in spread.items()),
-            cur, new, z.shape[0],
-        )
-        if new != cur:
-            logger.info(
-                "Adaptive domain: torus basis %s -> %s (spread %.3f -> %.3f)",
-                cur, new, sp_cur, spread[new],
-            )
-        return (
-            f"pins {new[0]}psi'{new[1]:+d}delta' (spread {spread[new]:.2f}"
-            f" vs {spread[(0, 1)]:.2f} delta)"
-            + (" [switched]" if new != cur else "")
-        )
-
-    @torch.no_grad()
-    def update(self, canon):
-        if canon.shape[0] < self.min_points:
-            return False
-        before = self._state()
-        (cu, cpsi, cdel, cphi), phase = before
-        was_seen = bool(self._seen)
-
-        if self._sky_seam_fixed:
-            cu, du = 0.0, float("nan")
-        else:
-            u = canon[:, self._iu].double().cpu().numpy()
-            cu, du, _ = self._choose_seam(4.0 * u, 1.0, 4.0 * cu)
-            cu = cu / 4.0
-
-        z1, _ = self._map_to(canon, (cu, 0.0, 0.0, 0.0), False)
-        phi_n = self._phi_n(z1).double().cpu().numpy()
-        dn = (z1[:, self._idp] + 1).double().cpu().numpy()
-        sp_phase = self._circ_spread(phi_n, 0.5)
-        sp_delta = self._circ_spread(dn, 1.0)
-        ratio = sp_phase / max(sp_delta, 1e-12)
-        new_phase = phase
-        if self.allow_phase_mode:
-            if not phase and ratio < self.on_ratio:
-                new_phase = True
-            elif phase and ratio > self.off_ratio:
-                new_phase = False
-        switched = new_phase != phase
-
-        torus_before = self._torus_mn()
-        torus_note = ""
-        if getattr(self, "circular_psi_phase", False):
-            cpsi = cdel = cphi = 0.0
-            dpsi = ddel = dphi = float("nan")
-            new_phase = switched = False
-            if self.allow_phase_mode:
-                torus_note = self._update_torus(z1)
-        elif new_phase:
-            cphi, dphi, _ = self._choose_seam(
-                phi_n, 0.5, cphi, force=switched or not was_seen
-            )
-            z2, _ = self._map_to(canon, (cu, 0.0, 0.0, cphi), True)
-            psi = (z2[:, self._ipsi] + 1).double().cpu().numpy()
-            cpsi, dpsi, _ = self._choose_seam(psi, 2.0, 0.0 if switched else cpsi)
-            cdel, ddel = 0.0, float("nan")
-        else:
-            psi = (z1[:, self._ipsi] + 1).double().cpu().numpy()
-            cpsi, dpsi, _ = self._choose_seam(psi, 1.0, 0.0 if switched else cpsi)
-            z2, _ = self._map_to(canon, (cu, cpsi, 0.0, 0.0), False)
-            dl = (z2[:, self._idp] + 1).double().cpu().numpy()
-            cdel, ddel, _ = self._choose_seam(dl, 1.0, 0.0 if switched else cdel)
-            cphi, dphi = 0.0, float("nan")
-
-        self._seams.copy_(torch.tensor([cu, cpsi, cdel, cphi], dtype=torch.float64))
-        self._phase_mode.fill_(bool(new_phase))
-        self._seen.fill_(True)
-        after = self._state()
-        changed = (
-            after[1] != before[1]
-            or any(abs(a - b) > 1e-12 for a, b in zip(after[0], before[0]))
-            or self._torus_mn() != torus_before
-        )
-        logger.debug(
-            "Adaptive domain: %s-folded (phase/delta spread ratio %.3f), seams "
-            "sky_u %.4f psi %.4f delta %.4f phase %.4f; density at old seams "
-            "sky %.2f psi %.2f delta %.2f phase %.2f (x uniform), n=%d%s",
-            "phase" if new_phase else "delta", ratio, cu, cpsi, cdel, cphi,
-            du, dpsi, ddel, dphi, canon.shape[0],
-            " [changed]" if changed else "",
-        )
-        self._retrain_note = _seam_note(
-            [("sky_u", cu, du), ("psi", cpsi, dpsi),
-             ("delta", cdel, ddel), ("phase", cphi, dphi)],
-            changed, prefix="phase-folded; " if new_phase else "",
-        )
-        if torus_note:
-            self._retrain_note = (
-                torus_note + "; " + self._retrain_note
-                if self._retrain_note else torus_note
-            )
-        if switched:
-            logger.info(
-                "Adaptive domain: switched to the %s fold (phase/delta spread "
-                "ratio %.3f)", "phase" if new_phase else "delta", ratio,
-            )
-        return changed
-
-
-def _seam_note(seams, changed, prefix=""):
-    """The adaptive domain's part of the retrain summary (see
-    :meth:`nessai.flowmodel.group_mixture.GroupFlowProposalMixin._log_retrain_summary`):
-    each seam it moved this round (``(name, position, density)``, with a
-    NaN density for a seam it does not adapt) and the density at its old
-    position, relative to uniform."""
-    parts = [
-        f"{name} seam {pos:.3f} (density {dens:.2f})"
-        for name, pos, dens in seams
-        if np.isfinite(dens)
-    ]
-    if not parts:
-        return None
-    return prefix + ", ".join(parts) + (" [moved]" if changed else "")
-
-
 #: Parameters the ``chirp-distance`` coordinate is a function of, besides
 #: ``luminosity_distance`` itself.
 CHIRP_DISTANCE_REQUIRES = ("chirp_mass", "theta_jn", "ra", "dec", "psi")
@@ -2456,10 +1713,7 @@ def triangular_group_reparameterisations(
     time_reference_frequency=None,
     time_frequency_range=(8.0, 300.0),
     time_to_merger=None,
-    chirp_distance_inversion=False,
     waveform_phase=None,
-    amplitudes=False,
-    amplitude_tensors=None,
     sheet_phase=None,
     chirp_distance_response="loudest",
     spin_chart="effective",
@@ -2644,12 +1898,6 @@ def triangular_group_reparameterisations(
     time_frequency_range : tuple of float, optional
         Search range (Hz) for ``time_reference_frequency="adaptive"``, and
         for the reference frequency of the phase with ``waveform_phase``.
-    chirp_distance_inversion : bool, optional
-        With ``chirp_distance``: reflect the luminosity distance about the
-        prior edge the live points pile up against, training on mirror copies
-        (see
-        :class:`~nessai_gw.reparameterisations.ChirpDistanceReparameterisation`).
-        Default ``False``.
     chirp_distance_response : {"loudest", "network"}, optional
         With ``chirp_distance``: divide by the reference detector's ``|R_k0|``
         (``"loudest"``, the default) or by the network's
@@ -2676,22 +1924,9 @@ def triangular_group_reparameterisations(
         fitted at every training, which unwinds its helix around the
         intrinsic parameters.  Needs ``phase_coordinates="polarisation-phase"``,
         ``chirp_mass`` and ``mass_ratio``.  Default ``None`` (merger phase).
-    amplitudes : bool, optional
-        Replace ``luminosity_distance``, ``theta_jn``, ``psi`` and ``phase``
-        by the complex amplitudes of two detectors, ``(ln_amp_k, arg_amp_k)``
-        (``network-amplitudes``, see
-        :mod:`nessai_gw.reparameterisations.network_amplitudes`; with
-        ``waveform_phase`` the phase in them is measured at its reference
-        frequency).  Excludes ``chirp_distance`` and ``arg-alpha-beta``.
-        Use with ``amplitudes=True`` in
-        :func:`make_triangular_group_flow_proposal`.  Default ``False``.
     sheet_phase : :class:`~nessai_gw._ellipse.SheetPhase`, optional
         The prediction for ``phase_coordinates="sheet-residual"``; the same
         instance must go to :func:`make_triangular_group_flow_proposal`.
-    amplitude_tensors : array_like, optional
-        With ``amplitudes``: the ``(3, 3, 3)`` tensors of the triangle (its
-        A and E channels are used) or ``(2, 3, 3)`` of two sites.  Defaults
-        to :data:`ET_EMR_DETECTOR_TENSORS`.
     fixed_sky : (float, float), optional
         ``(ra, dec)`` of a sky that is not sampled (``ra`` and ``dec`` not in
         ``sampling_parameters``): the detector-centre time's delay at it.
@@ -2711,21 +1946,6 @@ def triangular_group_reparameterisations(
         raise ValueError(
             f"spin_chart must be 'effective' or 'spin-orbit', not {spin_chart!r}"
         )
-    if amplitudes:
-        return _with_spin_chart(_amplitude_reparameterisations(
-            sampling_parameters, reference_time,
-            ET_EMR_DETECTOR_TENSORS if amplitude_tensors is None
-            else amplitude_tensors,
-            vertex=vertex, phase_coordinates=phase_coordinates,
-            polarisation_ellipse=polarisation_ellipse,
-            chirp_distance=chirp_distance, effective_spin=effective_spin,
-            log_mass_ratio=log_mass_ratio, precessing_spin=precessing_spin,
-            effective_tidal_deformability=effective_tidal_deformability,
-            doppler_vector=doppler_vector,
-            time_reference_frequency=time_reference_frequency,
-            time_frequency_range=time_frequency_range,
-            time_to_merger=time_to_merger, waveform_phase=waveform_phase,
-        ), spin_chart)
     if vertex is None:
         vertex = ET_EMR_VERTEX
     chirp_distance = bool(chirp_distance) and (
@@ -2883,8 +2103,6 @@ def triangular_group_reparameterisations(
                 "k0": chirp_distance_k0,
                 "fiducial": chirp_distance_fiducial,
             }
-            if chirp_distance_inversion:
-                reps[name]["boundary_inversion"] = True
             if chirp_distance_response != "loudest":
                 reps[name]["response"] = chirp_distance_response
         elif name == "chi_1" and effective_spin:
@@ -3051,54 +2269,6 @@ def _with_spin_chart(reps, spin_chart):
     return reps
 
 
-def _amplitude_reparameterisations(sampling_parameters, reference_time,
-                                   tensors, phase_coordinates,
-                                   polarisation_ellipse, chirp_distance,
-                                   waveform_phase=None, **kwargs):
-    """:func:`triangular_group_reparameterisations` with ``amplitudes``:
-    ``network-amplitudes`` in place of the distance, ``theta_jn`` and
-    ``delta_phase`` (and of the ``psi_prime`` the proposal would add).  It
-    reads the sky and (with ``waveform_phase``) the intrinsic parameters on
-    its inverse, so it goes first."""
-    from .reparameterisations.network_amplitudes import (
-        NETWORK_AMPLITUDE_PARAMETERS,
-    )
-
-    bad = [name for name, on in (
-        ("chirp_distance", chirp_distance),
-        ("polarisation_ellipse", polarisation_ellipse is not None),
-        ("arg-alpha-beta", phase_coordinates != "polarisation-phase"),
-    ) if on]
-    if bad:
-        raise ValueError(f"amplitudes excludes {bad}.")
-    missing = sorted(
-        (set(NETWORK_AMPLITUDE_PARAMETERS) | {"ra", "dec", "chirp_mass"})
-        - set(sampling_parameters)
-    )
-    if missing:
-        raise RuntimeError(
-            f"amplitudes needs {missing} in the sampling parameters."
-        )
-    reps = triangular_group_reparameterisations(
-        sampling_parameters, reference_time,
-        phase_coordinates="polarisation-phase", chirp_distance=False,
-        waveform_phase=waveform_phase, **kwargs,
-    )
-    phase = reps.pop("phase", {})
-    for name in NETWORK_AMPLITUDE_PARAMETERS:
-        reps.pop(name, None)
-    entry = {
-        "reparameterisation": "network-amplitudes",
-        "parameters": list(NETWORK_AMPLITUDE_PARAMETERS),
-        "tensors": np.asarray(tensors, dtype=float),
-        "reference_time": float(reference_time),
-    }
-    for key in ("waveform_phase", "frequency_range", "spins", "tides"):
-        if key in phase:
-            entry[key] = phase[key]
-    return {"luminosity_distance": entry, **reps}
-
-
 #: Dummy prior bounds for the throwaway reparameterisation build in
 #: :func:`_prime_parameter_names`.  Values are irrelevant; each just has to be a
 #: finite range valid for that parameter's reparameterisation.
@@ -3146,7 +2316,6 @@ def _prime_parameter_names(
     doppler_vector=None,
     time_reference_frequency=None,
     time_to_merger=None,
-    chirp_distance_inversion=False,
     waveform_phase=None,
     sheet_phase=None,
 ):
@@ -3215,7 +2384,6 @@ def _prime_parameter_names(
                 doppler_vector=doppler_vector,
                 time_reference_frequency=time_reference_frequency,
                 time_to_merger=time_to_merger,
-                chirp_distance_inversion=chirp_distance_inversion,
                 waveform_phase=waveform_phase,
                 sheet_phase=sheet_phase,
                 # a sky that is not sampled: only the names are read back,
@@ -3885,8 +3053,6 @@ def make_triangular_group_flow_proposal(
     polarisation_ellipse_scale=1.0,
     polarisation_ellipse_coordinate="angle",
     polarisation_ellipse_adaptive_width=False,
-    phase_recanon=False,
-    adaptive_domain=False,
     chirp_distance=False,
     chirp_distance_tensors=None,
     chirp_distance_k0=None,
@@ -3902,11 +3068,9 @@ def make_triangular_group_flow_proposal(
     mode_shift=False,
     time_reference_frequency=None,
     time_to_merger=None,
-    chirp_distance_inversion=False,
     waveform_phase=None,
     reference_epoch=None,
     base_action=None,
-    amplitudes=False,
     sheet_phase=None,
 ):
     """Build a ``FlowProposal`` subclass wired for the triangular-detector group mixture.
@@ -3956,9 +3120,8 @@ def make_triangular_group_flow_proposal(
         (16-element group).  See :class:`TriangularDetectorGroupAction`.
     azimuth_offset : float, optional
         In-plane rotation (rad) of the detector frame about the plane normal,
-        shifting the Z4 fundamental-domain seams by a fixed amount (kept for
-        reproducing older runs; ``adaptive_domain`` moves the seams per
-        expert from the data instead).  Default ``0.0``.
+        shifting the Z4 fundamental-domain seams by a fixed amount.
+        Default ``0.0``.
     psi_single : bool, optional
         Carry ``psi`` as a single ``psi_prime`` coordinate
         (:class:`~nessai_gw.reparameterisations.phase.SingleAngleReparameterisation`)
@@ -3982,7 +3145,7 @@ def make_triangular_group_flow_proposal(
         ``azimuth_offset`` exists to move; if the run's actual ``psi``
         posterior straddles it, points fold to different ``phase_step``
         images and the ``(psi, phase)`` corner looks like two offset ridges
-        rather than one.  Prefer ``adaptive_domain``.  Default ``0.0``.
+        rather than one.  Default ``0.0``.
     phase_coordinates : {"polarisation-phase", "arg-alpha-beta", "sheet-residual"}, optional
         ``"sheet-residual"``: ``psi`` and ``phase`` minus the sky's prediction
         (``sheet_phase``), the quarter turn folded on the residual; needs
@@ -4029,16 +3192,6 @@ def make_triangular_group_flow_proposal(
         reparameterisation: the residual is divided by a fitted sky-dependent
         width so the flow coordinate is homoskedastic (the plain residual fans
         out towards the face-on points).  Default ``False``.
-    phase_recanon : bool, optional
-        Give every group-mixture expert a :class:`PhaseQuarterRecanonicaliser`
-        ``base_reparam``: each expert independently switches the polarisation
-        quarter-turn fundamental domain from ``psi in [0, pi/2)`` to
-        ``phase mod pi/2`` when its points pin the raw phase rather than
-        ``delta_phase``.  Needs the prime-space path, ``psi_single``,
-        ``polarisation_quarter``, ``phase_coordinates='polarisation-phase'``,
-        no ``polarisation_ellipse`` and no boundary reflection.  Default
-        ``False``.  With ``adaptive_domain`` this instead allows the
-        ``"phase"`` family of :class:`AdaptiveFundamentalDomain`.
     circular_psi_phase : bool, optional
         Carry ``psi_prime`` and ``delta_phase`` as angles of a circular base
         flow (:class:`CircularCanonicalTransform`): the quarter turn and the
@@ -4046,11 +3199,7 @@ def make_triangular_group_flow_proposal(
         without seams.  Needs a circular flow (``flow_config['ftype'] =
         'circular'``), ``psi_single``, ``polarisation_quarter``,
         ``phase_reflection``, the ``polarisation-phase`` coordinates and
-        ``polarisation_offset = 0``.  With ``phase_recanon`` it needs
-        ``adaptive_domain``, which then picks each expert's basis of the
-        ``(psi_prime, delta_phase)`` torus (e.g. ``phase mod pi/2`` instead
-        of ``delta_phase`` on a phase-pinned plateau).
-        With ``adaptive_domain`` only the sky seam moves.  Default ``False``.
+        ``polarisation_offset = 0``.  Default ``False``.
     circular_standardisation : bool, optional
         Standardise the circular ``psi_prime`` / ``delta_phase`` as well:
         each is rotated to its mean direction and spread over the circle by a
@@ -4068,14 +3217,7 @@ def make_triangular_group_flow_proposal(
         every coordinate but the reflected ones and the curvature shear's),
         fitted to the live points (nessai's
         ``mode_shift``, see :func:`mode_shift_kwargs`): stacks the images of
-        a mode that the Earth's rotation displaces.  Not with
-        ``amplitudes``.  Default ``False``.
-    adaptive_domain : bool, optional
-        Give every group-mixture expert an :class:`AdaptiveFundamentalDomain`
-        ``base_reparam``: each expert moves the sky, ``psi`` and
-        ``delta_phase`` fold seams off its own posterior mass every round
-        (and, with ``phase_recanon``, may fold the quarter turn on the phase).
-        Same requirements as ``phase_recanon``.  Default ``False``.
+        a mode that the Earth's rotation displaces.  Default ``False``.
     chirp_distance, chirp_distance_tensors, chirp_distance_k0, chirp_distance_fiducial : optional
         Must match the ``reparameterisations`` built by
         :func:`triangular_group_reparameterisations`: with ``chirp_distance``
@@ -4110,51 +3252,7 @@ def make_triangular_group_flow_proposal(
         As in :func:`triangular_group_reparameterisations` (the prime names do
         not depend on it; the probe checks the order of the inverse pass with
         it).  Default ``None``.
-    amplitudes : bool, optional
-        Carry ``(luminosity_distance, theta_jn, psi, phase)`` as the complex
-        amplitudes of the triangle's A and E channels (``amplitudes=True`` in
-        :func:`triangular_group_reparameterisations`), whose arguments are
-        angles of the circular flow (Möbius-standardised with
-        ``circular_standardisation``).  They fold the polarisation/phase
-        quarter turn, so the group is the eight sky elements
-        (:class:`PrimeSpaceSkyGroupAction`).  Needs a circular flow (``ftype
-        = "circular"``); excludes the options that act on ``psi``,
-        ``delta_phase`` or ``theta_jn`` (``phase_recanon``,
-        ``adaptive_domain``, ``circular_psi_phase``,
-        ``polarisation_ellipse``, ``phase_coordinates``, ``chirp_distance``,
-        ``reference_epoch``) and ``base_action``.  Default ``False``.
     """
-    if amplitudes:
-        bad = sorted(name for name, on in (
-            ("phase_recanon", phase_recanon),
-            ("adaptive_domain", adaptive_domain),
-            ("circular_psi_phase", circular_psi_phase),
-            ("polarisation_ellipse", polarisation_ellipse is not None),
-            ("phase_coordinates", phase_coordinates != "polarisation-phase"),
-            ("chirp_distance", chirp_distance),
-            ("reference_epoch", reference_epoch is not None),
-            ("base_action", base_action is not None),
-            ("polarisation_offset", polarisation_offset),
-            ("mode_shift", mode_shift),
-        ) if on)
-        if bad:
-            raise ValueError(f"amplitudes excludes {bad}.")
-        return _make_triangle_amplitude_flow_proposal(
-            sampling_parameters, reference_time, plane_normal, vertex,
-            azimuth_offset=azimuth_offset,
-            n_clusters_max=n_clusters_max,
-            flow_model_factory=flow_model_factory,
-            circular_standardisation=circular_standardisation,
-            mass_ratio_shear=mass_ratio_shear,
-            prime_kwargs=dict(
-                effective_spin=effective_spin, log_mass_ratio=log_mass_ratio,
-                precessing_spin=precessing_spin,
-                effective_tidal_deformability=effective_tidal_deformability,
-                doppler_vector=doppler_vector,
-                time_reference_frequency=time_reference_frequency,
-                time_to_merger=time_to_merger, waveform_phase=waveform_phase,
-            ),
-        )
     try:
         from nessai.flowmodel.group_mixture import make_group_mixture_flow
     except ImportError as exc:  # pragma: no cover - depends on nessai version
@@ -4224,7 +3322,6 @@ def make_triangular_group_flow_proposal(
         doppler_vector=doppler_vector,
         time_reference_frequency=time_reference_frequency,
         time_to_merger=time_to_merger,
-        chirp_distance_inversion=chirp_distance_inversion,
         waveform_phase=waveform_phase,
         sheet_phase=sheet_phase,
     )
@@ -4250,49 +3347,8 @@ def make_triangular_group_flow_proposal(
             "the group proposal requires a version of nessai whose "
             "make_group_mixture_flow accepts `canonical_transform`."
         )
-    # The sky sub-square is 1/wedge of sky_u wide: 1/8 for a
-    # single interferometer. Runs before the inclination
-    # reflection probit 4 sky_u there (a wall at the mirror line
-    # in the base flow), kept so that they resume unchanged.
-    theta_half = bool(getattr(
-        base_action, "inclination_reflection", False))
-    wedge = (float(getattr(base_action, "sky_wedge", 0.25))
-             if theta_half else 0.25)
-    gm_kwargs["canonical_transform"] = SkyOctantProbit(
-        prime_names, u_scale=1.0 / wedge, theta_half=theta_half)
-    if phase_recanon or adaptive_domain:
-        bad = []
-        if not psi_single:
-            bad.append("psi_single=False")
-        if not polarisation_quarter:
-            bad.append("polarisation_quarter=False")
-        if phase_coordinates != "polarisation-phase":
-            bad.append(f"phase_coordinates={phase_coordinates!r}")
-        if polarisation_ellipse is not None:
-            bad.append("polarisation_ellipse")
-        if bad:
-            raise RuntimeError(
-                "phase_recanon/adaptive_domain is incompatible with "
-                f"{', '.join(bad)}."
-            )
-        if "base_reparam_factory" not in _gm_params:
-            raise RuntimeError(
-                "phase_recanon/adaptive_domain requires a version of "
-                "nessai whose make_group_mixture_flow accepts "
-                "`base_reparam_factory`."
-            )
-        import functools as _functools
-
-        if adaptive_domain:
-            gm_kwargs["base_reparam_factory"] = _functools.partial(
-                AdaptiveFundamentalDomain, action, list(prime_names),
-                allow_phase_mode=bool(phase_recanon),
-                circular_psi_phase=bool(circular_psi_phase),
-            )
-        else:
-            gm_kwargs["base_reparam_factory"] = _functools.partial(
-                PhaseQuarterRecanonicaliser, list(prime_names)
-            )
+    # the sky sub-square is a quarter of sky_u wide
+    gm_kwargs["canonical_transform"] = SkyOctantProbit(prime_names, u_scale=4.0)
     circles = {}
     if circular_psi_phase:
         bad = []
@@ -4306,8 +3362,6 @@ def make_triangular_group_flow_proposal(
             bad.append(f"phase_coordinates={phase_coordinates!r}")
         if polarisation_offset:
             bad.append("polarisation_offset != 0")
-        if phase_recanon and not adaptive_domain:
-            bad.append("phase_recanon without adaptive_domain")
         if bad:
             raise RuntimeError(
                 f"circular_psi_phase is incompatible with {', '.join(bad)}."
@@ -4372,96 +3426,6 @@ def make_triangular_group_flow_proposal(
         psi_single=psi_single,
         phase_coordinates=phase_coordinates,
         reference_epoch=reference_epoch,
-    )
-
-
-def _make_triangle_amplitude_flow_proposal(
-    sampling_parameters, reference_time, plane_normal, vertex,
-    azimuth_offset, n_clusters_max, flow_model_factory,
-    circular_standardisation, mass_ratio_shear, prime_kwargs,
-):
-    """:func:`make_triangular_group_flow_proposal` with ``amplitudes``."""
-    from nessai.flowmodel.group_mixture import make_group_mixture_flow
-
-    from .reparameterisations.network_amplitudes import (
-        NETWORK_AMPLITUDE_ANGLES,
-        NETWORK_AMPLITUDE_PARAMETERS,
-        NETWORK_AMPLITUDE_PRIME_PARAMETERS,
-    )
-
-    names = list(sampling_parameters)
-    missing = sorted(
-        (set(NETWORK_AMPLITUDE_PARAMETERS) | {"ra", "dec", "chirp_mass",
-                                             _time_parameter(names)}) - set(names)
-    )
-    if missing:
-        raise RuntimeError(
-            f"The sampling space is missing {missing}, which the triangle's "
-            "amplitudes need."
-        )
-    gm_params = inspect.signature(make_group_mixture_flow).parameters
-    for key in ("circular_parameters", "canonical_transform",
-                "mode_factor_sizes"):
-        if key not in gm_params:
-            raise RuntimeError(
-                "amplitudes requires a version of nessai whose "
-                f"make_group_mixture_flow accepts `{key}`."
-            )
-    base_action = TriangularDetectorGroupAction(
-        reference_time=reference_time, plane_normal=plane_normal,
-        vertex=vertex, azimuth_offset=azimuth_offset,
-    )
-    prime = _prime_parameter_names(
-        names, reference_time, vertex=vertex, psi_single=True,
-        chirp_distance=False, **prime_kwargs,
-    )
-    # the placeholder order; initialise re-binds to nessai's actual one
-    replaced = {"delta_phase", "psi_prime", "theta_jn_prime",
-                "luminosity_distance_prime"}
-    prime_names = list(NETWORK_AMPLITUDE_PRIME_PARAMETERS) + [
-        n for n in prime if n not in replaced
-    ]
-    action = PrimeSpaceSkyGroupAction(base_action, prime_names)
-    circles = {name: AMPLITUDE_ARGUMENT_CIRCLE
-               for name in NETWORK_AMPLITUDE_ANGLES}
-    circles |= spin_angle_circles(prime_names)
-    gm_kwargs = {
-        "mode_factor_sizes": action.mode_factor_sizes,
-        "circular_parameters": list(circles),
-        "canonical_transform": CircularCanonicalTransform(
-            circles, prime_names,
-            inner=SkyOctantProbit(prime_names, u_scale=4.0),
-        ),
-    }
-    if circular_standardisation:
-        if "circular_standardisation" not in gm_params:
-            raise RuntimeError(
-                "circular_standardisation requires a version of nessai "
-                "whose make_group_mixture_flow accepts it."
-            )
-        gm_kwargs["circular_standardisation"] = True
-    gm_kwargs.update(
-        curvature_shear_kwargs(mass_ratio_shear, prime_names, gm_params)
-    )
-    flow_model_cls = _select_flow_model_factory(
-        n_clusters_max, flow_model_factory
-    )(
-        group_action_fn=action,  # ignored on the prime-space path
-        group_size=action.group_size,
-        param_names=prime_names,
-        prime_space_action=action,
-        prime_space_in_domain=action.in_fundamental_domain,
-        min_canon_std=_MIN_CANON_STD,
-        **gm_kwargs,
-    )
-    logger.info("Triangle amplitude proposal (eight sky elements)")
-    return _make_group_proposal_class(
-        "TriangleAmplitudeFlowProposal",
-        flow_model_cls,
-        action,
-        sky_rotation=base_action.sky_frame_rotation,
-        psi_single=True,
-        phase_coordinates="polarisation-phase",
     )
 
 
@@ -4559,8 +3523,6 @@ def make_et_group_flow_proposal(
     polarisation_ellipse_scale=1.0,
     polarisation_ellipse_coordinate="angle",
     polarisation_ellipse_adaptive_width=False,
-    phase_recanon=False,
-    adaptive_domain=False,
     chirp_distance=False,
     chirp_distance_tensors=None,
     chirp_distance_k0=None,
@@ -4576,10 +3538,8 @@ def make_et_group_flow_proposal(
     mode_shift=False,
     time_reference_frequency=None,
     time_to_merger=None,
-    chirp_distance_inversion=False,
     waveform_phase=None,
     reference_epoch=None,
-    amplitudes=False,
     sheet_phase=None,
 ):
     """:func:`make_triangular_group_flow_proposal` with the ET-EMR geometry."""
@@ -4611,17 +3571,13 @@ def make_et_group_flow_proposal(
         precessing_spin=precessing_spin,
         effective_tidal_deformability=effective_tidal_deformability,
         doppler_vector=doppler_vector,
-        phase_recanon=phase_recanon,
-        adaptive_domain=adaptive_domain,
         circular_psi_phase=circular_psi_phase,
         circular_standardisation=circular_standardisation,
         mass_ratio_shear=mass_ratio_shear,
         mode_shift=mode_shift,
         time_reference_frequency=time_reference_frequency,
         time_to_merger=time_to_merger,
-        chirp_distance_inversion=chirp_distance_inversion,
         waveform_phase=waveform_phase,
         reference_epoch=reference_epoch,
-        amplitudes=amplitudes,
         sheet_phase=sheet_phase,
     )

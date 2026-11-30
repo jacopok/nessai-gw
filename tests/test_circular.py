@@ -6,15 +6,12 @@ import torch
 
 from nessai_gw.group_mixture import (
     POLARISATION_PHASE_CIRCLE,
-    AdaptiveFundamentalDomain,
     CircularCanonicalTransform,
     SkyOctantProbit,
     make_et_group_flow_proposal,
     triangular_group_reparameterisations,
 )
 from nessai_gw.network_group import (
-    AdaptiveNetworkDomain,
-    BaselineFlipSymmetry,
     PrimeSpacePolarisationPhaseAction,
 )
 
@@ -124,64 +121,6 @@ def test_sky_probit_v_only():
     np.testing.assert_allclose(lj + lj_inv, 0.0, atol=1e-12)
 
 
-@pytest.mark.parametrize("sky_u_offset", [0.0, 0.3])
-def test_baseline_flip_symmetry_is_the_half_turn(sky_u_offset):
-    """``h`` in the circular base frame is the prime-space half-turn."""
-    action = PrimeSpacePolarisationPhaseAction(
-        PRIME, baseline_flip=True, sky_u_offset=sky_u_offset
-    )
-    tr = _circle_transform(start_u=sky_u_offset)
-    sym = BaselineFlipSymmetry(PRIME)
-    canon = _canonical_points(400, u_hi=1.0)
-    t, _ = tr.forward(canon)
-    (h_t,) = sym.images(t)
-    d = {n: canon[:, i] for i, n in enumerate(PRIME)}
-    out = action(d, torch.full((400,), 4))
-    t_ref, _ = tr.forward(torch.stack([out[n] for n in PRIME], dim=1))
-    for name in PRIME:
-        i = PRIME.index(name)
-        diff = h_t[:, i] - t_ref[:, i]
-        if name in ("psi_prime", "delta_phase", "sky_u"):
-            diff = _wrapped(diff)
-        np.testing.assert_allclose(diff, 0.0, atol=1e-9, err_msg=name)
-    # involution, and the fold lands in the canonical half circle
-    (hh_t,) = sym.images(h_t)
-    np.testing.assert_allclose(_wrapped(hh_t - t), 0.0, atol=1e-12)
-    folded = sym.fold(t)
-    iu = PRIME.index("sky_u")
-    assert (folded[:, iu] < 0).all()
-    back, _ = tr.inverse(folded)
-    assert action.in_fundamental_domain(
-        {n: back[:, i] for i, n in enumerate(PRIME)}
-    ).sum() > 0
-
-
-def test_adaptive_domains_keep_circular_seams():
-    action = PrimeSpacePolarisationPhaseAction(PRIME, baseline_flip=True)
-    rng = np.random.default_rng(3)
-    n = 400
-    canon = _canonical_points(n)
-    # a peak straddling the psi / delta seams and the sky_u seam
-    canon[:, PRIME.index("psi_prime")] = torch.as_tensor(
-        np.mod(rng.normal(0, 0.05, n) + 1, 1.0) - 1
-    )
-    canon[:, PRIME.index("delta_phase")] = torch.as_tensor(
-        np.mod(rng.normal(0, 0.05, n) + 1, 1.0) - 1
-    )
-    canon[:, PRIME.index("sky_u")] = torch.as_tensor(
-        np.mod(rng.normal(0, 0.02, n), 0.5)
-    )
-    dom = AdaptiveNetworkDomain(action, PRIME, circular_psi_phase=True)
-    dom.update(canon)
-    cu, cpsi, cdel, _ = dom._state()[0]
-    assert cpsi == 0.0 and cdel == 0.0 and cu != 0.0
-    dom = AdaptiveNetworkDomain(
-        action, PRIME, circular_psi_phase=True, circular_sky_u=True
-    )
-    dom.update(canon)
-    assert dom._identity()
-
-
 # ---------------------------------------------------------------------------
 # ET triangle, per-expert torus basis (circular_psi_phase + allow_phase_mode)
 # ---------------------------------------------------------------------------
@@ -222,48 +161,6 @@ def _et_torus_setup(n=3000, seed=3):
     return names, action, out
 
 
-def _torus_domain(names, action, mn=(0, 1)):
-    dom = AdaptiveFundamentalDomain(
-        action, names, allow_phase_mode=True, circular_psi_phase=True
-    )
-    dom._torus.copy_(torch.tensor(mn))
-    return dom
-
-
-@pytest.mark.parametrize("mn", AdaptiveFundamentalDomain.torus_candidates)
-def test_torus_basis_is_a_bijection_of_the_torus(mn):
-    names, action, canon = _et_torus_setup()
-    ipsi, idp = names.index("psi_prime"), names.index("delta_phase")
-    assert (canon[:, [ipsi, idp]] < 0).all() and (canon[:, [ipsi, idp]] >= -1).all()
-    dom = _torus_domain(names, action, mn)
-    (p, q), (m, n) = dom._torus_matrix(*mn)
-    assert abs(p * n - q * m) == 1
-    y = dom.forward(canon)
-    assert dom._box_valid(y, False).all()
-    np.testing.assert_allclose(dom.inverse(y), canon, atol=1e-9)
-    # onto: any box point comes back from its preimage
-    rng = np.random.default_rng(5)
-    t = y.clone()
-    t[:, ipsi] = torch.as_tensor(rng.uniform(-1, 0, len(t)))
-    t[:, idp] = torch.as_tensor(rng.uniform(-1, 0, len(t)))
-    back = dom.inverse(t)
-    assert (back[:, idp] != 0.5).all()
-    np.testing.assert_allclose(dom.forward(back), t, atol=1e-9)
-    # unit Jacobian on the (psi', delta') plane, away from the wraps
-    if mn != (0, 1):
-        z = canon[:1].clone().requires_grad_(False)
-        eps = 1e-7
-        y0 = dom.forward(z)
-        cols = []
-        for i in (ipsi, idp):
-            dz = z.clone()
-            dz[0, i] += eps
-            cols.append(((dom.forward(dz) - y0)[0, [ipsi, idp]]) / eps)
-        jac = torch.stack(cols, dim=1)
-        if (jac.abs() < 10).all():  # no wrap crossed
-            assert abs(abs(float(torch.linalg.det(jac))) - 1) < 1e-5
-
-
 def _pinned(canon, names, mn, b0=0.3, sigma=0.02, seed=9):
     """Re-draw delta' so that m x + n y = b0 (+ noise) with x free."""
     rng = np.random.default_rng(seed)
@@ -277,29 +174,6 @@ def _pinned(canon, names, mn, b0=0.3, sigma=0.02, seed=9):
     y = np.mod((b - m * x + k) / n, 1.0)
     c[:, idp] = torch.as_tensor(np.mod(s * y, 1.0) - 1)
     return c
-
-
-def test_torus_basis_follows_the_pinned_combination():
-    names, action, canon = _et_torus_setup()
-    dom = _torus_domain(names, action)
-    # delta_phase pinned: stays the identity
-    assert not dom.update(_pinned(canon, names, (0, 1)))
-    assert dom._torus_mn() == (0, 1)
-    # phase pinned (the plateau): switches to phase mod pi/2 in one band
-    plateau = _pinned(canon, names, (1, -2))
-    assert dom.update(plateau)
-    assert dom._torus_mn() == (1, -2)
-    assert "pins 1psi'-2delta'" in dom._retrain_note
-    b = dom.forward(plateau)[:, names.index("delta_phase")].numpy()
-    r = abs(np.mean(np.exp(2j * np.pi * b)))
-    assert r > 0.95
-    # and back once delta_phase is pinned again
-    assert dom.update(_pinned(canon, names, (0, 1)))
-    assert dom._torus_mn() == (0, 1)
-    # without allow_phase_mode the basis never moves
-    off = AdaptiveFundamentalDomain(action, names, circular_psi_phase=True)
-    off.update(plateau)
-    assert off._torus_mn() == (0, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -404,19 +278,11 @@ def _check_trained_proposal(proposal, model, live, whole_domain=True):
 
 
 @requires_circular
-@pytest.mark.parametrize(
-    "adaptive_domain, standardise, recanon",
-    [(False, False, False), (True, False, False), (True, True, False),
-     (True, True, True)],
-)
-def test_et_proposal_circular_end_to_end(
-    tmp_path, adaptive_domain, standardise, recanon
-):
+@pytest.mark.parametrize("standardise", [False, True])
+def test_et_proposal_circular_end_to_end(tmp_path, standardise):
     cls = make_et_group_flow_proposal(
         BNS_PARAMETERS, REFERENCE_TIME, phase_reflection=True,
         polarisation_quarter=True, psi_single=True,
-        adaptive_domain=adaptive_domain,
-        phase_recanon=recanon,
         circular_psi_phase=True, log_mass_ratio=False,
         circular_standardisation=standardise,
     )
@@ -453,7 +319,7 @@ def test_et_proposal_mode_shift_end_to_end(tmp_path):
     shifted, and the trained proposal's density exact and resumable."""
     cls = make_et_group_flow_proposal(
         BNS_PARAMETERS, REFERENCE_TIME, phase_reflection=True,
-        polarisation_quarter=True, psi_single=True, adaptive_domain=True,
+        polarisation_quarter=True, psi_single=True,
         circular_psi_phase=True, log_mass_ratio=False,
         circular_standardisation=True, mode_shift=True,
     )
@@ -566,48 +432,10 @@ def test_et_proposal_circular_incompatibilities():
             BNS_PARAMETERS, REFERENCE_TIME, phase_reflection=True,
             polarisation_quarter=True, circular_standardisation=True,
         )
-    with pytest.raises(RuntimeError, match="phase_recanon without adaptive"):
-        make_et_group_flow_proposal(
-            BNS_PARAMETERS, REFERENCE_TIME, phase_reflection=True,
-            polarisation_quarter=True, phase_recanon=True,
-            circular_psi_phase=True,
-        )
     with pytest.raises(RuntimeError, match="phase_reflection"):
         make_et_group_flow_proposal(
             BNS_PARAMETERS, REFERENCE_TIME, phase_reflection=False,
             polarisation_quarter=True, circular_psi_phase=True,
         )
 
-
-@pytest.mark.parametrize("baseline_flip", [False, True])
-@pytest.mark.parametrize("mn", [(1, -2), (1, 1), (2, -1)])
-def test_network_torus_basis_round_trip(baseline_flip, mn):
-    action = PrimeSpacePolarisationPhaseAction(PRIME, baseline_flip=baseline_flip)
-    canon = _canonical_points(2000)
-    dom = AdaptiveNetworkDomain(
-        action, PRIME, circular_psi_phase=True, allow_phase_mode=True
-    )
-    dom._torus.copy_(torch.tensor(mn))
-    y = dom.forward(canon)
-    assert dom._box_valid(y, False).all()
-    np.testing.assert_allclose(dom.inverse(y), canon, atol=1e-9)
-
-
-@pytest.mark.parametrize("baseline_flip", [False, True])
-def test_network_torus_basis_follows_the_pinned_combination(baseline_flip):
-    action = PrimeSpacePolarisationPhaseAction(PRIME, baseline_flip=baseline_flip)
-    canon = _canonical_points(2000)
-    dom = AdaptiveNetworkDomain(
-        action, PRIME, circular_psi_phase=True, circular_sky_u=True,
-        allow_phase_mode=True,
-    )
-    assert not dom.update(_pinned(canon, PRIME, (0, 1)))
-    assert dom._identity()
-    plateau = _pinned(canon, PRIME, (1, -2))
-    assert dom.update(plateau)
-    assert dom._torus_mn() == (1, -2)
-    b = dom.forward(plateau)[:, PRIME.index("delta_phase")].numpy()
-    assert abs(np.mean(np.exp(2j * np.pi * b))) > 0.95
-    with pytest.raises(ValueError, match="allow_phase_mode"):
-        AdaptiveNetworkDomain(action, PRIME, allow_phase_mode=True)
 

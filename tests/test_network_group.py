@@ -11,8 +11,6 @@ from nessai_gw.group_mixture import (
     detector_vertex_from_geodetic,
 )
 from nessai_gw.network_group import (
-    AdaptiveNetworkDomain,
-    BaselineFlipSymmetry,
     DetectorNetworkGeometry,
     PolarisationPhaseGroupAction,
     PrimeSpacePolarisationPhaseAction,
@@ -318,11 +316,6 @@ def test_prime_action_missing_coordinate():
 # ---------------------------------------------------------------------------
 # baseline half-turn
 # ---------------------------------------------------------------------------
-@pytest.fixture(scope="module")
-def flip_action():
-    return PrimeSpacePolarisationPhaseAction(PRIME, baseline_flip=True)
-
-
 def _compose(a, b):
     """Mode index of ``g^ka h^fa . g^kb h^fb`` (abelian ``Z4 x Z2``)."""
     return (a % 4 + b % 4) % 4 + 4 * ((a // 4 + b // 4) % 2)
@@ -338,70 +331,6 @@ def _assert_same_point(a, b, atol=1e-12):
         assert torch.allclose(d, torch.zeros_like(d), atol=atol), n
 
 
-def test_flip_action_sizes(flip_action):
-    assert flip_action.group_size == 8
-    assert flip_action.mode_factor_sizes == (4, 2)
-    assert flip_action.sky_u_period == 0.5
-    plain = PrimeSpacePolarisationPhaseAction(PRIME)
-    assert plain.group_size == 4 and plain.mode_factor_sizes == (4,)
-    with pytest.raises(RuntimeError, match="sky_u"):
-        PrimeSpacePolarisationPhaseAction(
-            [n for n in PRIME if n != "sky_u"], baseline_flip=True
-        )
-
-
-def test_flip_generator(flip_action):
-    """h: sky_u + 1/2, theta_jn -> pi - theta_jn, psi -> -psi,
-    phase -> phase + pi; delta_phase, sky_v, t_det kept."""
-    p = _prime_points(300)
-    out = flip_action(p, torch.full((300,), 4))
-    psi, phase, _ = _prime_to_physical(p)
-    psi_o, phase_o, _ = _prime_to_physical(out)
-    np.testing.assert_allclose(
-        np.mod(out["sky_u"].numpy() - p["sky_u"].numpy(), 1.0), 0.5, atol=1e-12
-    )
-    assert torch.equal(out["theta_jn_prime"], -p["theta_jn_prime"])
-    np.testing.assert_allclose(
-        np.angle(np.exp(2j * (psi_o + psi))), 0.0, atol=1e-12
-    )
-    np.testing.assert_allclose(
-        np.angle(np.exp(1j * (phase_o - phase - np.pi))), 0.0, atol=1e-12
-    )
-    d = torch.remainder(out["delta_phase"] - p["delta_phase"] + 1, 2.0) - 1
-    assert torch.allclose(d, torch.zeros_like(d), atol=1e-12)
-    for n in ("sky_v", "t_det"):
-        assert torch.equal(out[n], p[n])
-
-
-def test_flip_group_law(flip_action):
-    """Modes compose as Z4 x Z2, and inverse=True undoes each element."""
-    p = _prime_points(200)
-    n = 200
-    for a in range(8):
-        pa = flip_action(p, torch.full((n,), a))
-        _assert_same_point(
-            flip_action(pa, torch.full((n,), a), inverse=True), p
-        )
-        for b in range(8):
-            ab = flip_action(pa, torch.full((n,), b))
-            _assert_same_point(
-                ab, flip_action(p, torch.full((n,), _compose(a, b)))
-            )
-
-
-@pytest.mark.parametrize("offsets", [(0.0, 0.0, 0.0), (0.7, 2.1, 0.33)])
-def test_flip_fundamental_domain_partitions_orbits(offsets):
-    act = PrimeSpacePolarisationPhaseAction(
-        PRIME, *offsets[:2], baseline_flip=True, sky_u_offset=offsets[2]
-    )
-    p = _prime_points(400)
-    hits = sum(
-        act.in_fundamental_domain(act(p, torch.full((400,), k))).long()
-        for k in range(8)
-    )
-    assert torch.all(hits == 1)
-
-
 def _prime_sky_to_radec(geometry, u, v):
     R = geometry.sky_frame_rotation
     z = 1.0 - 2.0 * v
@@ -409,106 +338,6 @@ def _prime_sky_to_radec(geometry, u, v):
     w = np.column_stack([rho * np.cos(2 * np.pi * u),
                          rho * np.sin(2 * np.pi * u), z]) @ R
     return np.mod(np.arctan2(w[:, 1], w[:, 0]), 2 * np.pi), np.arcsin(w[:, 2])
-
-
-def test_flip_is_the_antipode_on_the_great_circle(geometry, flip_action):
-    """At alpha = 90 deg (sky_v = 1/2) h is the antipodal map, which leaves
-    every detector's (2, 2) response unchanged up to the phase shift the
-    quarter-turn group absorbs: |R_k| and the inter-site ratio are kept."""
-    from nessai_gw._effective_distance import response_R
-
-    n = 300
-    p = _prime_points(n, seed=8)
-    p["sky_v"] = torch.full((n,), 0.5, dtype=torch.float64)
-    out = flip_action(p, torch.full((n,), 4))
-
-    def physical(q):
-        ra, dec = _prime_sky_to_radec(
-            geometry, q["sky_u"].numpy(), q["sky_v"].numpy()
-        )
-        psi, phase, _ = _prime_to_physical(q)
-        theta = (q["theta_jn_prime"].numpy() + 1) * np.pi / 2
-        return ra, dec, psi, phase, theta
-
-    ra0, dec0, psi0, phase0, th0 = physical(p)
-    ra1, dec1, psi1, phase1, th1 = physical(out)
-    np.testing.assert_allclose(
-        _earth_fixed(ra1, dec1, 0.0), -_earth_fixed(ra0, dec0, 0.0), atol=1e-9
-    )
-    r0 = response_R(geometry.tensors, ra0, dec0, psi0, th0, geometry.gmst)
-    r1 = response_R(geometry.tensors, ra1, dec1, psi1, th1, geometry.gmst)
-    # the (2, 2) strain is Re(R e^{-2i phase} ...): compare R e^{-2i phase}
-    h0 = r0 * np.exp(-2j * phase0)[:, None]
-    h1 = r1 * np.exp(-2j * phase1)[:, None]
-    np.testing.assert_allclose(np.abs(h1), np.abs(h0), atol=1e-9)
-    # up to complex conjugation of the whole network (time reversal of the
-    # carrier, absorbed by the inclination flip): one common factor
-    ratio = np.where(
-        np.abs(h0 - h1).max(axis=1, keepdims=True) < 1e-9, h1, np.conj(h1)
-    ) / h0
-    np.testing.assert_allclose(ratio, 1.0, atol=1e-8)
-
-
-def test_flip_keeps_both_arrival_times(geometry, flip_action):
-    """Anywhere on the sky h keeps n . b, and the sites lie on the baseline
-    through the barycentre, so both arrival times are unchanged at fixed
-    t_det."""
-    n = 300
-    p = _prime_points(n, seed=9)
-    out = flip_action(p, torch.full((n,), 4))
-    ra0, dec0 = _prime_sky_to_radec(geometry, p["sky_u"].numpy(), p["sky_v"].numpy())
-    ra1, dec1 = _prime_sky_to_radec(
-        geometry, out["sky_u"].numpy(), out["sky_v"].numpy()
-    )
-    g, bar = geometry.gmst, geometry.timing_vertex
-    for site in (IT, DE):
-        d0 = geocenter_time_delay(site, g, ra0, dec0) - geocenter_time_delay(
-            bar, g, ra0, dec0
-        )
-        d1 = geocenter_time_delay(site, g, ra1, dec1) - geocenter_time_delay(
-            bar, g, ra1, dec1
-        )
-        np.testing.assert_allclose(d1, d0, atol=1e-15)
-
-
-def test_flip_adaptive_domain_moves_the_sky_seam(flip_action):
-    # two modes half a turn apart, centred on the base seams sky_u = 0, 1/2
-    n = 2000
-    rng = np.random.default_rng(10)
-    p = _prime_points(n, 10)
-    mode = rng.integers(0, 2, n)
-    p["sky_u"] = torch.as_tensor(
-        np.mod(0.5 * mode + 0.02 * rng.normal(size=n), 1.0)
-    )
-    p["theta_jn_prime"] = torch.as_tensor(
-        np.where(mode == 0, 1, -1) * np.abs(0.5 + 0.05 * rng.normal(size=n))
-    )
-    z = torch.stack([p[k] for k in PRIME], 1)
-    canon = z.clone()
-    for k in range(8):
-        d = flip_action({m: z[:, i] for i, m in enumerate(PRIME)},
-                        torch.full((n,), k))
-        m = flip_action.in_fundamental_domain(d)
-        canon[m] = torch.stack([d[q] for q in PRIME], 1)[m]
-    iu, ith = PRIME.index("sky_u"), PRIME.index("theta_jn_prime")
-    # D0's seams cut both modes
-    assert 0.2 < float((canon[:, ith] > 0).float().mean()) < 0.8
-    dom = AdaptiveNetworkDomain(flip_action, PRIME)
-    assert dom.update(canon)
-    y = dom.forward(canon)
-    assert bool(dom._box_valid(y, False).all())
-    # the moved seam folds both modes onto one, with one inclination sign
-    assert float((y[:, ith] > 0).float().mean()) in (0.0, 1.0)
-    u = y[:, iu]
-    assert float(u.max()) < 0.5
-    assert float(((u < 0.025) | (u > 0.475)).float().mean()) < 0.01
-    assert torch.allclose(dom.inverse(y), canon, atol=1e-10)
-    # through the half-width probit and back
-    tr = SkyOctantProbit(PRIME, u_scale=2.0, v_scale=1.0)
-    t, lj = tr.forward(y)
-    back, lj_inv = tr.inverse(t)
-    assert torch.allclose(back, y, atol=1e-9)
-    assert torch.allclose(lj, -lj_inv)
 
 
 # ---------------------------------------------------------------------------
@@ -533,24 +362,6 @@ def _canonical(act, n, psi0, delta0, u0, seed=5):
             out = torch.stack([d[n_] for n_ in PRIME], 1)
         out[m] = torch.stack([d[n_] for n_ in PRIME], 1)[m]
     return out
-
-
-def test_adaptive_domain_moves_seams_off_the_peak(prime_action):
-    # peaks right on psi = 0, delta_phase = pi and sky_u = 0 -- all seams
-    canon = _canonical(prime_action, 2000, 0.0, np.pi, 0.0)
-    dom = AdaptiveNetworkDomain(prime_action, PRIME)
-    assert dom.update(canon)
-    y = dom.forward(canon)
-    assert bool(dom._box_valid(y, False).all())
-    i = {n: PRIME.index(n) for n in PRIME}
-    for n, lo, hi in (("psi_prime", -1, 0), ("delta_phase", -1, 0), ("sky_u", 0, 1)):
-        v = y[:, i[n]]
-        # the peak now sits well inside the box, not on its walls
-        span = hi - lo
-        assert float(((v - lo) < 0.05 * span).float().mean()) < 0.01, n
-        assert float(((hi - v) < 0.05 * span).float().mean()) < 0.01, n
-    back = dom.inverse(y)
-    assert torch.allclose(back, canon, atol=1e-10)
 
 
 def test_sky_probit_unit_scales_round_trip_and_jacobian():
@@ -664,12 +475,6 @@ def test_make_network_group_flow_proposal_class(geometry):
     fm = cls._FlowModelClass
     assert fm.group_size == 4
     assert fm.mode_factor_sizes == [4]
-    fm8 = make_network_group_flow_proposal(
-        PARAMETERS, geometry, baseline_flip=True
-    )._FlowModelClass
-    assert fm8.group_size == 8
-    assert list(fm8.mode_factor_sizes) == [4, 2]
-    assert fm8.canonical_transform.u_scale == 2.0
     with pytest.raises(RuntimeError, match="psi"):
         make_network_group_flow_proposal(
             [p for p in PARAMETERS if p != "psi"], geometry
@@ -695,10 +500,7 @@ def _stub_model(names, bounds):
 
 @requires_group_mixture
 @pytest.mark.parametrize("circular", [False, True])
-@pytest.mark.parametrize("baseline_flip", [False, True])
-def test_network_proposal_initialise_train_and_draw(
-    geometry, tmp_path, baseline_flip, circular
-):
+def test_network_proposal_initialise_train_and_draw(geometry, tmp_path, circular):
     """End to end: the proposal binds to nessai's real prime order, trains a
     (tiny) group-mixture flow on prior draws and proposes in-bounds points."""
     bounds = {
@@ -715,7 +517,7 @@ def test_network_proposal_initialise_train_and_draw(
         {"circular_psi_phase": True, "circular_sky_u": True} if circular else {}
     )
     cls = make_network_group_flow_proposal(
-        PARAMETERS, geometry, baseline_flip=baseline_flip, **circular_kwargs
+        PARAMETERS, geometry, **circular_kwargs
     )
     flow_config = {"n_blocks": 1, "n_neurons": 8, "n_layers": 1}
     if circular:
@@ -774,7 +576,7 @@ def test_network_proposal_initialise_train_and_draw(
     assert len(x) > 0
     assert np.all(np.isfinite(model.log_prior(x)))
     flow = proposal.flow.model
-    assert flow.group_size == (8 if baseline_flip else 4)
+    assert flow.group_size == 4
     if circular:
         assert sorted(prime[i] for i in flow.circular_features) == sorted(
             ["psi_prime", "delta_phase", "sky_u"]
@@ -782,8 +584,6 @@ def test_network_proposal_initialise_train_and_draw(
         assert sorted(flow.base_flow.circular_features) == sorted(
             prime.index(n) for n in ("psi_prime", "delta_phase", "sky_u")
         )
-        assert flow.base_reparam is None
-        assert (flow.base_symmetry is not None) == baseline_flip
         with torch.no_grad():
             xs, log_q = flow.sample_and_log_prob(500)
             np.testing.assert_allclose(
@@ -835,16 +635,10 @@ def test_network_proposal_circular_options(geometry):
     )._FlowModelClass
     assert fm.circular_parameters == ["psi_prime", "delta_phase"]
     assert isinstance(fm.canonical_transform, CircularCanonicalTransform)
-    # only the (translation) sky_u seam is left for the adaptive domain
-    assert fm.base_reparam_factory().circular_psi_phase
     fm = make_network_group_flow_proposal(
         PARAMETERS, geometry, circular_psi_phase=True, circular_sky_u=True,
-        baseline_flip=True, sky_u_offset=0.2,
     )._FlowModelClass
     assert fm.circular_parameters == ["psi_prime", "delta_phase", "sky_u"]
-    assert fm.canonical_transform.circles["sky_u"][0] == 0.2
-    assert fm.base_reparam_factory is None
-    assert isinstance(fm.base_symmetry, BaselineFlipSymmetry)
     assert not fm.circular_standardisation
     fm = make_network_group_flow_proposal(
         PARAMETERS, geometry, circular_psi_phase=True, circular_sky_u=True,
@@ -863,127 +657,9 @@ def test_network_proposal_circular_options(geometry):
         make_network_group_flow_proposal(
             PARAMETERS, geometry, circular_psi_phase=True, psi_offset=0.3
         )
-    # phase_recanon: the adaptive domain picks each expert's torus basis,
-    # even with every seam circular
-    fm = make_network_group_flow_proposal(
-        PARAMETERS, geometry, circular_psi_phase=True, circular_sky_u=True,
-        baseline_flip=True, phase_recanon=True,
-    )._FlowModelClass
-    dom = fm.base_reparam_factory()
-    assert dom.allow_phase_mode and dom.circular_psi_phase
-    with pytest.raises(ValueError, match="phase_recanon"):
-        make_network_group_flow_proposal(PARAMETERS, geometry, phase_recanon=True)
 
 
 # ---------------------------------------------------------------------------
-# network amplitudes
-# ---------------------------------------------------------------------------
-def test_site_tensors(geometry):
-    # loudest site first
-    np.testing.assert_array_equal(geometry.site_tensors(), TENSORS[::-1])
-
-
-def test_site_tensors_need_one_interferometer_per_site():
-    geo = DetectorNetworkGeometry(
-        [IT, IT + 10.0, DE], [30.0, 30.0, 40.0], REFERENCE_TIME,
-        tensors=np.concatenate([TENSORS[:1], TENSORS]),
-    )
-    with pytest.raises(ValueError, match="one interferometer per site"):
-        geo.site_tensors()
-
-
-def test_amplitude_reparameterisations(geometry):
-    reps = network_group_reparameterisations(
-        PARAMETERS, geometry, network_amplitudes=True
-    )
-    first, *_ = reps
-    assert reps[first]["reparameterisation"] == "network-amplitudes"
-    assert reps[first]["parameters"] == [
-        "luminosity_distance", "theta_jn", "psi", "phase"
-    ]
-    assert not {"theta_jn", "phase"} & set(reps)
-
-
-@requires_group_mixture
-def test_amplitude_proposal_initialise_train_and_draw(geometry, tmp_path):
-    bounds = {
-        "chirp_mass": [1.19, 1.21], "mass_ratio": [0.5, 1.0],
-        "chi_1": [-0.05, 0.05], "chi_2": [-0.05, 0.05],
-        "luminosity_distance": [25.0, 4000.0], "theta_jn": [0.0, np.pi],
-        "psi": [0.0, np.pi], "phase": [0.0, 2 * np.pi],
-        "ra": [0.0, 2 * np.pi], "dec": [-np.pi / 2, np.pi / 2],
-        "geocent_time": [REFERENCE_TIME - 0.1, REFERENCE_TIME + 0.1],
-    }
-    model = _stub_model(PARAMETERS, {k: np.asarray(v) for k, v in bounds.items()})
-    model.set_rng(np.random.default_rng(0))
-    cls = make_network_group_flow_proposal(
-        PARAMETERS, geometry, network_amplitudes=True, circular_sky_u=True
-    )
-    assert cls.__qualname__ == "NetworkAmplitudeFlowProposal"
-    with pytest.raises(ValueError, match="excludes"):
-        make_network_group_flow_proposal(
-            PARAMETERS, geometry, network_amplitudes=True, baseline_flip=True
-        )
-    proposal = cls(
-        model,
-        output=str(tmp_path),
-        poolsize=200,
-        reparameterisations=network_group_reparameterisations(
-            PARAMETERS, geometry, network_amplitudes=True
-        ),
-        flow_config={"n_blocks": 2, "n_neurons": 8, "n_layers": 1,
-                     "ftype": "circular"},
-        training_config={"max_epochs": 3, "patience": 3},
-    )
-    proposal.initialise()
-    prime = list(proposal.prime_parameters)
-    amplitudes = ["ln_amp_1", "arg_amp_1", "ln_amp_2", "arg_amp_2"]
-    assert set(amplitudes) | {"sky_u", "sky_v", "t_det"} <= set(prime)
-    assert not {
-        "psi_prime", "delta_phase", "theta_jn_prime", "chirp_distance"
-    } & set(prime)
-
-    rng = np.random.default_rng(7)
-    from nessai.livepoint import numpy_array_to_live_points
-
-    theta = np.column_stack([
-        rng.uniform(*bounds[n], 1000) for n in PARAMETERS
-    ])
-    theta[:, PARAMETERS.index("dec")] = np.arcsin(rng.uniform(-1, 1, 1000))
-    live = numpy_array_to_live_points(theta, PARAMETERS)
-    live["logL"] = 0.0
-    live["logP"] = model.log_prior(live)
-    x_prime, log_j = proposal.rescale(live)
-    back, log_j_inv = proposal.inverse_rescale(x_prime)
-    n = len(live)
-    # near face-on/off the amplitudes depend on theta_jn only at fourth
-    # order: the inverse loses its digits as sin(theta_jn)^-4 (measured: up to
-    # 1e-12 of them, relative; the amplitudes themselves round-trip to 1e-13,
-    # so the waveform at the point returned is the right one), and the
-    # Jacobian, evaluated there, follows
-    sin = np.abs(np.sin(live["theta_jn"]))
-    ok = sin > 0.01
-    lost = 1e-11 / sin[ok] ** 4
-    for name in ("luminosity_distance", "ra", "dec"):
-        np.testing.assert_allclose(back[name][:n][ok], live[name][ok], rtol=1e-7)
-    error = np.abs(back["theta_jn"][:n][ok] / live["theta_jn"][ok] - 1)
-    assert np.all(error < np.maximum(1e-7, lost))
-    error = np.abs(log_j[:n][ok] + log_j_inv[:n][ok])
-    assert np.all(error < np.maximum(1e-6, 10 * lost))
-    proposal.train(live)
-    worst = live[:1].copy()
-    worst["logL"] = -np.inf
-    proposal.populate(worst, n_samples=200)
-    x = proposal.samples
-    assert len(x) > 0
-    assert np.all(np.isfinite(model.log_prior(x)))
-    flow = proposal.flow.model
-    assert flow.group_size == 1
-    assert sorted(prime[i] for i in flow.circular_features) == sorted(
-        ["arg_amp_1", "arg_amp_2", "sky_u"]
-    )
-
-
 @requires_group_mixture
 def test_network_proposal_observed_phase(geometry, tmp_path):
     """observed_phase: delta_phase with the detectors' observed phase taken
