@@ -1,5 +1,5 @@
-"""Clustering strategies for the ET-Delta triangle's plateau/clump split,
-plugged into nessai's clustered group-mixture flow.
+"""The ET-Delta triangle's plateau/clump split, plugged into nessai's
+clustered group-mixture flow.
 
 :func:`make_diagonal_split_cluster_flow` is a ``flow_model_factory`` callable for
 :func:`nessai_gw.group_mixture.make_et_group_flow_proposal` (with
@@ -11,18 +11,29 @@ plugged into nessai's clustered group-mixture flow.
             make_diagonal_split_cluster_flow, activate_min_round=3))
 
 It replaces the free-GMM clustering in ``nessai.flowmodel.group_mixture``
-with a straight-line split in the canonical ``(cos theta_jn, sky_v)`` plane,
-re-fit from the live points every training round
-(:func:`fit_live_diagonal_split`) and switched on/off by how much a two-expert
-representation improves on one (:func:`gaussian_split_gain`).
+with a fixed split, the diagonal ``|cos theta_jn| = |cos theta|`` (``theta``
+the sky's angle from the plane normal), switched on/off by how much a
+two-expert representation improves on one (:func:`gaussian_split_gain`).
 
 Background
 ----------
 A single co-sited triangle is exactly degenerate over the whole sky for the
 dominant (2, 2) mode; the folded posterior is a thin sheet whose local scale
 in sky latitude and inclination differs sharply between the plateau regime
-(broad sky, tight inclination) and the clump regime near the eight
-circularly-polarised directions (compact sky, broad inclination).
+(broad sky, tight inclination, ``|cos theta_jn| < |cos theta|``) and the
+clump regime near the eight circularly-polarised directions (compact sky,
+broad inclination, ``|cos theta_jn| > |cos theta|``).  The ideal triangle's
+likelihood is invariant under the exchange ``|cos theta| <-> |cos theta_jn|``
+(with a shift of the azimuth and phase), which maps one side of the diagonal
+onto the other and preserves the prior: the diagonal is where the two regimes
+meet, and each side holds half of the prior.  On the finished ET-Delta
+runs replicate_Delta_v73-78, stages_AS_HF_Delta_d005 and
+pop250_AS_HFLF_Delta_i07 it labels 95-99.6 % of the live points as the
+straight line then fitted to them did, once the split pays (gain above
+~0.3), with an equal or larger gain; on replicate_Delta_v72_legacy and
+pop250_AS_HFLF_Delta_i05 it splits better (1.3-1.4 nat/pt against 0.5-0.7
+mid-run).  The fitted line is kept on the branch
+``archive/fitted-diagonal-split``.
 
 ``nessai.flowmodel.group_mixture.ClusteredGroupMixtureFlowWrapper`` already
 implements everything a mixture-of-experts base flow needs -- per-expert
@@ -31,18 +42,12 @@ weights, importance-weight-correct ``log_prob``/``sample_and_log_prob``,
 warm-starting, hysteresis across training rounds -- driven by two overridable
 hooks, ``_k_want`` (how many clusters this round) and ``_labels_for_k``
 (which cluster each point belongs to).  The default hooks fit a GMM; the
-split here replaces them with a deterministic split instead.
+split here replaces them with the diagonal.
 
-One thing the split does not attempt: the plateau and clump branches also want
-different **phase coordinates** (plateau: plain, independent ``psi``/
-``phase``; clump: ``arg_alpha``/``arg_beta`` with a fitted
-``polarisation_offset`` -- see xG_inference ``studies/nessai_gw/polarisation_branch.py``'s module
-docstring).  The clustered mixture shares one ``param_names``/reparameterisation
-set across every expert (only the per-expert flow weights and canonical
-standardisation differ), so that per-branch difference cannot be expressed
-here; both experts see the same coordinates, and the per-expert flows are
-relied on to absorb the rest.  A future two-proposal architecture (see the
-session notes) would be needed to also vary the coordinates per branch.
+Both experts see the same coordinates (the clustered mixture shares one
+``param_names``/reparameterisation set across experts; only the per-expert
+flow weights and canonical standardisation differ), although the plateau and
+clump branches would want different phase coordinates.
 """
 
 from __future__ import annotations
@@ -63,30 +68,38 @@ logger = logging.getLogger("nessai.nessai_gw.clustering")
 
 __all__ = [
     "DiagonalSplitClusterWrapper",
-    "fit_live_diagonal_split",
+    "diagonal_split_labels",
     "gaussian_split_gain",
     "rank_gaussianise",
     "gaussian_frame",
     "make_diagonal_split_cluster_flow",
 ]
 
-#: Default minimum fraction of the training points on each side of the line
-#: for the split to activate (and for a candidate line to be considered).
+#: Default minimum fraction of the training points on each side of the
+#: diagonal for the split to activate.
 MIN_BRANCH_FRACTION = 0.05
 
 
 def split_coordinates(canon, param_names):
-    """``(cos theta_jn, sky_v)`` from canonical prime coordinates.
-
-    ``theta_jn_prime`` is the fixed-bounds ``[0, pi] -> [-1, 1]`` rescaling
-    (the same convention :class:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction`
-    relies on), so ``cos theta_jn = -sin(pi * theta_jn_prime / 2)``.
-    ``sky_v`` is the folded equal-area latitude in ``[0, 0.5)`` (0 at the
-    detector zenith, 0.5 in the detector plane).
+    """``(cos theta_jn, z)`` from canonical prime coordinates with the
+    ``angle-sine`` ``theta_jn_prime`` (the fixed-bounds ``[0, pi] -> [-1, 1]``
+    rescaling, so ``cos theta_jn = -sin(pi * theta_jn_prime / 2)``) and
+    ``z = 1 - 2 sky_v`` along the sky frame's pole.  The fallback of
+    :meth:`DiagonalSplitClusterWrapper._split_coords` for an expert without
+    a prime-space action; with one (and with the polarisation ellipse, whose
+    ``theta_jn_prime`` is a residual) the action decodes ``cos theta_jn``
+    (:meth:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction.split_coordinates`).
     """
     canon = np.asarray(canon, dtype=float)
     p = canon[:, param_names.index("theta_jn_prime")]
-    return -np.sin(0.5 * np.pi * p), canon[:, param_names.index("sky_v")]
+    v = canon[:, param_names.index("sky_v")]
+    return -np.sin(0.5 * np.pi * p), 1.0 - 2.0 * v
+
+
+def diagonal_split_labels(cos_theta_jn, z):
+    """1 on the clump side of the diagonal, ``|cos theta_jn| > |z|``
+    (``z`` the cosine of the sky's angle from the plane normal), else 0."""
+    return (np.abs(cos_theta_jn) > np.abs(z)).astype(int)
 
 
 def _half_logdet(cov):
@@ -155,131 +168,40 @@ def gaussian_split_gain(t, labels, min_count=2):
     return float(out)
 
 
-def fit_live_diagonal_split(
-    c,
-    v,
-    t,
-    n_angles=36,
-    n_offsets=48,
-    min_fraction=MIN_BRANCH_FRACTION,
-    min_count=100,
-):
-    """Best straight line in the ``(c, v) = (cos theta_jn, sky_v)`` plane by
-    :func:`gaussian_split_gain` in the base-flow frame ``t``.
-
-    Scans ``n_angles`` orientations (in the standardised ``(c, v)`` plane)
-    times ``n_offsets`` positions between the ``min_fraction`` and
-    ``1 - min_fraction`` quantiles, using cumulative first/second moments so
-    each orientation costs one sort.
-
-    Returns
-    -------
-    dict or None
-        ``normal`` (2,), ``offset`` (label 1 is ``normal . (c, v) > offset``,
-        oriented so label 1 is the higher-``sky_v`` side), ``gain``,
-        ``fraction`` (of label 1), ``angle`` (deg, standardised plane);
-        ``None`` if no admissible line exists.
-    """
-    c = np.asarray(c, dtype=float)
-    v = np.asarray(v, dtype=float)
-    t = np.asarray(t, dtype=float)
-    n, d = t.shape
-    lo = max(int(np.ceil(min_fraction * n)), int(min_count), d + 1)
-    if 2 * lo > n:
-        return None
-    c0, v0 = c.mean(), v.mean()
-    cs, vs = max(c.std(), 1e-12), max(v.std(), 1e-12)
-    cz, vz = (c - c0) / cs, (v - v0) / vs
-    tc = t - t.mean(axis=0)
-    half_ld_all = _half_logdet(tc.T @ tc / n)
-    splits = np.unique(np.linspace(lo, n - lo, n_offsets).round().astype(int))
-
-    best = None
-    for phi in np.linspace(0.0, np.pi, n_angles, endpoint=False):
-        s = cz * np.cos(phi) + vz * np.sin(phi)
-        order = np.argsort(s, kind="stable")
-        x = tc[order]
-        s1 = np.cumsum(x, axis=0)
-        s2 = np.cumsum(x[:, :, None] * x[:, None, :], axis=0)
-        for m in splits:
-            n0, n1 = m, n - m
-            mu0 = s1[m - 1] / n0
-            mu1 = (s1[-1] - s1[m - 1]) / n1
-            c0v = s2[m - 1] / n0 - np.outer(mu0, mu0)
-            c1v = (s2[-1] - s2[m - 1]) / n1 - np.outer(mu1, mu1)
-            w0, w1 = n0 / n, n1 / n
-            g = (
-                half_ld_all
-                - w0 * (_half_logdet(c0v) - np.log(w0))
-                - w1 * (_half_logdet(c1v) - np.log(w1))
-            )
-            if np.isfinite(g) and (best is None or g > best[0]):
-                thr = 0.5 * (s[order[m - 1]] + s[order[m]])
-                best = (float(g), float(phi), float(thr))
-    if best is None:
-        return None
-    g, phi, thr = best
-    normal = np.array([np.cos(phi) / cs, np.sin(phi) / vs])
-    offset = thr + normal @ np.array([c0, v0])
-    lab = c * normal[0] + v * normal[1] > offset
-    if v[lab].mean() < v[~lab].mean():
-        normal, offset, lab = -normal, -offset, ~lab
-    return dict(
-        normal=normal,
-        offset=float(offset),
-        gain=g,
-        fraction=float(lab.mean()),
-        angle=float(np.degrees(phi)),
-    )
-
-
 class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
-    """:class:`ClusteredGroupMixtureFlowWrapper` split by a live-fitted line
-    in the canonical ``(cos theta_jn, sky_v)`` plane instead of a GMM.
+    """:class:`ClusteredGroupMixtureFlowWrapper` split at the diagonal
+    ``|cos theta_jn| = |cos theta|`` instead of by a GMM.
 
-    Every clustering round (:meth:`_k_want`) re-fits the line to the current
-    training points with :func:`fit_live_diagonal_split` and scores it with
-    :func:`gaussian_split_gain`.  The split activates once the gain reaches
-    :attr:`gain_on` with at least :attr:`activate_fraction` of the points on
-    each side -- and, when the wrapper's ``freeze_min_size`` is set, at least
+    The diagonal is fixed (:func:`diagonal_split_labels`); every clustering
+    round (:meth:`_k_want`) only decides whether it is used, from
+    :func:`gaussian_split_gain` on the current training points.  The split
+    activates once the gain reaches :attr:`gain_on` with at least
+    :attr:`activate_fraction` of the points on each side -- and, when the
+    wrapper's ``freeze_min_size`` is set, at least
     :attr:`activate_min_size_factor` times that many unique live points on
     the smaller side, so a split is never born with a side the freeze would
-    catch before its expert was ever trained -- and collapses once the gain drops below :attr:`gain_off` or a
-    side falls below :attr:`min_branch_fraction_floor` -- unless the wrapper's
+    catch before its expert was ever trained -- and collapses once the gain
+    drops below :attr:`gain_off` or a side falls below
+    :attr:`min_branch_fraction_floor` -- unless the wrapper's
     ``freeze_min_size`` is set: then a side below it keeps its frozen expert
-    and the current line until it has no points left; the base class's
+    until it has no points left.  The base class's
     ``k_grow_patience``/``k_shrink_patience`` add the round-to-round
-    persistence.  While inactive the line simply tracks the best fit; while
-    active it is only replaced when a new fit beats the current line's gain
-    by :attr:`refit_margin`, so the experts' populations do not reshuffle
-    every round.  The line lives in registered buffers, so it survives
-    ``--resume`` and ``--reset-flow`` and ``populate()`` routes by exactly the
-    line the experts were trained on.
+    persistence.  Before the data break the prior's symmetry each side holds
+    about half the points and the gain is negative (about -0.4 nat/pt), so the
+    split stays off until the two branches differ in shape.
 
     Tunables are class attributes, set by :func:`make_diagonal_split_cluster_flow`.
     """
 
-    #: Gain (nats per training point) needed to activate the split.  With
-    #: ``chirp_distance`` rank-Gaussianised the gain stays below ~0.4 up to
-    #: -ln X ~ 13 on the replicate_Delta_v7x runs, and the real split rises
-    #: through 0.6 at -ln X ~ 15-25 (0.8 when the raw chirp distance's tail
-    #: alone gave ~1.3 at -ln X ~ 1-4).
+    #: Gain (nats per training point) needed to activate the split.
     gain_on = 0.6
-    #: Once active, the split collapses when the gain falls below this
-    #: (above the ~0.05-0.35 mid-run level, so a split cannot linger there).
+    #: Once active, the split collapses when the gain falls below this.
     gain_off = 0.4
     #: Base-frame coordinates rank-Gaussianised (:func:`rank_gaussianise`)
     #: before the gain: the chirp distance diverges where the reference
-    #: detector is blind (a band in ``sky_v``), and that tail alone made a
-    #: line along it worth ~1.3 nat/pt early in the run, while the live
-    #: points still reach those sky regions.
+    #: detector is blind (a band in ``sky_v``), and that tail alone is worth
+    #: ~1 nat/pt to a split crossing it.
     rank_gaussian_params = ("chirp_distance",)
-    #: A new line replaces the active one only if it beats it by this much.
-    refit_margin = 0.05
-    #: A side whose share of the points fell below this fraction of its share
-    #: when the line was last fitted is shrinking: a new line may not raise
-    #: its share (:meth:`_refit_allowed`).  ``None`` disables the check.
-    refit_shrinking_ratio = 0.75
     #: Minimum fraction of points on each side to activate.
     activate_fraction = MIN_BRANCH_FRACTION
     #: Once active, the split collapses when either side falls below this.
@@ -293,33 +215,18 @@ class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
     #: Minimum number of clustering rounds before the split may activate
     #: (a coarse config-time guard; 0 disables it).
     activate_min_round = 0
-    #: Resolution of the line scan in :func:`fit_live_diagonal_split`.
-    n_angles = 36
-    n_offsets = 48
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        dtype = torch.get_default_dtype()
         self.register_buffer(
-            "_split_normal", torch.zeros(2, dtype=torch.float64)
-        )
-        self.register_buffer(
-            "_split_offset", torch.zeros((), dtype=torch.float64)
-        )
-        self.register_buffer(
-            "_split_fitted", torch.zeros((), dtype=torch.bool)
-        )
-        self.register_buffer(
-            "_split_gain", torch.full((), -np.inf, dtype=dtype)
+            "_split_gain",
+            torch.full((), -np.inf, dtype=torch.get_default_dtype()),
         )
 
     def _carry_over_group_state(self, old):
         super()._carry_over_group_state(old)
         if isinstance(old, DiagonalSplitClusterWrapper):
             with torch.no_grad():
-                self._split_normal.copy_(old._split_normal)
-                self._split_offset.copy_(old._split_offset)
-                self._split_fitted.copy_(old._split_fitted)
                 self._split_gain.copy_(old._split_gain)
 
     #: How far an expert's live population may shrink (relative to the
@@ -356,22 +263,18 @@ class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
     #: over, not stale unmatched density.
     reset_shrink_factor = 2.0
 
-    #: Set by the sampler before a training (or by hand) to keep the split
-    #: line and the experts' weights as they are for one clustering round:
-    #: no refit of the line, no shrink reset.  Used to retry a training whose
+    #: Set by the sampler before a training (or by hand) to keep the number
+    #: of experts and their weights as they are for one clustering round:
+    #: no switch on/off, no shrink reset.  Used to retry a training whose
     #: result was discarded (nessai's training guard) without repeating the
     #: change that made it worse.  Cleared by :meth:`_cluster`.
     hold_structure = False
-    #: Whether the last clustering round reset an expert, moved the line or
-    #: changed the number of experts (read by the sampler's guard).
+    #: Whether the last clustering round reset an expert or changed the
+    #: number of experts (read by the sampler's guard).
     structure_changed = False
 
     def _cluster(self, x):
         k_before = int(self._n_active.item())
-        line_before = (
-            self._split_normal.clone(),
-            self._split_offset.clone(),
-        )
         self._expert_was_reset = False
         try:
             labels = super()._cluster(x)
@@ -379,13 +282,7 @@ class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
         finally:
             self.hold_structure = False
         k = int(self._n_active.item())
-        moved = k >= 2 and not (
-            torch.equal(line_before[0], self._split_normal)
-            and torch.equal(line_before[1], self._split_offset)
-        )
-        self.structure_changed = bool(
-            self._expert_was_reset or k != k_before or moved
-        )
+        self.structure_changed = bool(self._expert_was_reset or k != k_before)
         return labels
 
     def _maybe_reset_shrunk_experts(self, labels):
@@ -398,7 +295,7 @@ class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
         live points (boundary inversion with duplication) and sometimes not,
         which halves every count at once.  The marks restart when the number
         of active experts changes, so switching the split on (the single
-        expert going from all the rows to its side of the line) is not a
+        expert going from all the rows to its side of the diagonal) is not a
         shrink.
         """
         if self.reset_shrink_factor is None:
@@ -464,11 +361,19 @@ class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
                 ref[j] = n_j
 
     def _split_coords(self, t):
-        """Base-flow-frame ``t`` -> ``(cos theta_jn, sky_v)`` numpy arrays."""
+        """Base-flow-frame ``t`` -> ``(cos theta_jn, z)`` numpy arrays
+        (``z`` the cosine of the sky's angle from the plane normal)."""
         e = self.experts[0]
         t = torch.as_tensor(np.asarray(t), dtype=self._base_mu.dtype)
         with torch.no_grad():
             canon, _ = e._from_base(t)
+            action = getattr(e, "prime_space_action", None)
+            if action is not None and hasattr(action, "split_coordinates"):
+                names = list(e.param_names)
+                c, z = action.split_coordinates(
+                    {n: canon[:, i] for i, n in enumerate(names)}
+                )
+                return c.cpu().numpy(), z.cpu().numpy()
         return split_coordinates(canon.cpu().numpy(), list(e.param_names))
 
     def _gaussian_frame(self, t):
@@ -485,73 +390,23 @@ class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
         names = list(experts[0].param_names) if experts else []
         return gaussian_frame(t, names, idx, self.rank_gaussian_params)
 
-    def _split_labels(self, c, v):
-        """1 on the (higher-``sky_v``) clump side of the stored line, else 0."""
-        normal = self._split_normal.cpu().numpy()
-        return (
-            c * normal[0] + v * normal[1] > float(self._split_offset)
-        ).astype(int)
+    def _split_labels(self, c, z):
+        """1 on the clump side of the diagonal, else 0."""
+        return diagonal_split_labels(c, z)
 
-    def _n_unique_small_side(self, c, v):
-        """Unique live points on the smaller side of the stored line -- the
+    def _n_unique_small_side(self, c, z):
+        """Unique live points on the smaller side of the diagonal -- the
         count ``_update_frozen`` compares with ``freeze_min_size`` (the
         leading ``n_unique_rows`` rows; the rest duplicate them)."""
-        lab = self._split_labels(c, v)
+        lab = self._split_labels(c, z)
         n_u = getattr(self, "n_unique_rows", None)
         if n_u is not None and 0 < n_u < len(lab):
             lab = lab[:n_u]
         n1 = int(lab.sum())
         return min(n1, len(lab) - n1)
 
-    def _store_split(self, fit):
-        with torch.no_grad():
-            self._split_normal.copy_(torch.as_tensor(fit["normal"]))
-            self._split_offset.fill_(fit["offset"])
-            self._split_fitted.fill_(True)
-
-    def _refit_allowed(self, frac, fit):
-        """Whether ``fit`` may replace the active line, ``frac`` being the
-        clump side's current share under the active line.
-
-        Not while :attr:`hold_structure` is set, and not if it hands points
-        back to a shrinking side: one whose share fell below
-        :attr:`refit_shrinking_ratio` times its share when the line was last
-        fitted.  That side is leaving the likelihood contour, and a line
-        moved to refill it gives its expert, fitted to a narrow mode, a
-        slice of the other side to cover.  Moving the line further into a
-        shrinking side stays allowed.
-        """
-        if self.hold_structure:
-            return False
-        ratio = self.refit_shrinking_ratio
-        frac0 = getattr(self, "_split_fit_fraction", None)
-        if frac0 is None:
-            # not a buffer: after a resume the reference is the first share
-            # seen, which only delays noticing a side that is shrinking
-            self._split_fit_fraction = frac
-            return True
-        if ratio is None:
-            return True
-        new = fit["fraction"]
-        for now, then, after in (
-            (frac, frac0, new),
-            (1.0 - frac, 1.0 - frac0, 1.0 - new),
-        ):
-            if now < ratio * then and after > now:
-                logger.debug(
-                    "Diagonal split: keeping the line -- a side's share "
-                    "fell %.3f -> %.3f since the line was fitted and the "
-                    "new fit (gain %.2f) would raise it to %.3f",
-                    then,
-                    now,
-                    fit["gain"],
-                    after,
-                )
-                return False
-        return True
-
     def _k_want(self, t, ts, mu, sd):
-        """2 while a two-expert split pays for itself, else 1 (see the class
+        """2 while the split pays for itself, else 1 (see the class
         docstring)."""
         if self.n_experts < 2:
             return 1
@@ -562,66 +417,25 @@ class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
         active = (
             bool(self._clustering_seen) and int(self._n_active.item()) >= 2
         )
-
-        if self.hold_structure and bool(self._split_fitted):
+        if self.hold_structure:
             return 2 if active else 1
 
-        c, v = self._split_coords(t)
-        t_gauss = self._gaussian_frame(t)
-        fit = fit_live_diagonal_split(
-            c,
-            v,
-            t_gauss,
-            n_angles=self.n_angles,
-            n_offsets=self.n_offsets,
-            min_fraction=self.activate_fraction,
-        )
-        cur_gain = -np.inf
-        dying = False
-        if bool(self._split_fitted):
-            cur_lab = self._split_labels(c, v)
-            cur_gain = gaussian_split_gain(t_gauss, cur_lab)
-            n_cur = int(min(cur_lab.sum(), len(cur_lab) - cur_lab.sum()))
-            dying = (
-                active
-                and self.freeze_min_size is not None
-                and n_cur < self.freeze_min_size
-            )
-        # keep the line fixed while a side is dying, so its frozen expert
-        # keeps owning the region it was trained on
-        if fit is not None and not dying and (
-            not active or fit["gain"] > cur_gain + self.refit_margin
-        ):
-            if (
-                not active
-                or not bool(self._split_fitted)
-                or self._refit_allowed(float(cur_lab.mean()), fit)
-            ):
-                self._store_split(fit)
-                self._split_fit_fraction = fit["fraction"]
-                cur_gain = fit["gain"]
-        if not bool(self._split_fitted):
-            return 1
-
-        frac = float(self._split_labels(c, v).mean())
-        self._split_gain.fill_(cur_gain)
-        normal = self._split_normal.cpu().numpy()
+        c, z = self._split_coords(t)
+        lab = self._split_labels(c, z)
+        gain = gaussian_split_gain(self._gaussian_frame(t), lab)
+        frac = float(lab.mean())
+        self._split_gain.fill_(gain)
         # the summary's header gives k, i.e. whether the split is on
         self._retrain_note = (
-            f"diagonal split gain {cur_gain:.2f} nat/pt, clump side "
-            f"{frac:.2f}"
+            f"diagonal split gain {gain:.2f} nat/pt, clump side {frac:.2f}"
         )
         logger.debug(
-            "Diagonal split (cos theta_jn, sky_v): gain %.3f nat/pt "
-            "(on %.2f / off %.2f), clump-side fraction %.3f, line "
-            "%.3f*cos + %.3f*sky_v > %.3f, %s",
-            cur_gain,
+            "Diagonal split |cos theta_jn| > |cos theta|: gain %.3f nat/pt "
+            "(on %.2f / off %.2f), clump-side fraction %.3f, %s",
+            gain,
             self.gain_on,
             self.gain_off,
             frac,
-            normal[0],
-            normal[1],
-            float(self._split_offset),
             "active" if active else "inactive",
         )
         f_min = min(frac, 1.0 - frac)
@@ -638,18 +452,15 @@ class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
                 return 1
             return 2
         if active:
-            keep = (
-                cur_gain >= self.gain_off
-                and f_min >= self.min_branch_fraction_floor
-            )
+            keep = gain >= self.gain_off and f_min >= self.min_branch_fraction_floor
             return 2 if keep else 1
         if self._cluster_round_count < self.activate_min_round:
             return 1
-        if not (cur_gain >= self.gain_on and f_min >= self.activate_fraction):
+        if not (gain >= self.gain_on and f_min >= self.activate_fraction):
             return 1
         if self.freeze_min_size is not None:
             n_min = self.activate_min_size_factor * self.freeze_min_size
-            n_u = self._n_unique_small_side(c, v)
+            n_u = self._n_unique_small_side(c, z)
             if n_u < n_min:
                 logger.debug(
                     "Diagonal split: not activating -- smaller side has %d "
@@ -679,7 +490,7 @@ class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
 
     @torch.no_grad()
     def _route(self, x):
-        """Route by the stored line (not nearest-centroid), so training,
+        """Route by the diagonal (not nearest-centroid), so training,
         clustering and ``populate()`` all agree on which expert owns a
         point."""
         act = int(self._n_active.item())
@@ -707,8 +518,7 @@ def make_diagonal_split_cluster_flow(
         Activation / collapse thresholds on :func:`gaussian_split_gain`
         (nats per point).  ``None`` keeps the class defaults (0.6 / 0.4).
     activate_fraction : float, optional
-        Minimum fraction of points on each side to activate (and to consider
-        a candidate line).  ``None`` keeps :data:`MIN_BRANCH_FRACTION`.
+        Minimum fraction of points on each side to activate.  ``None`` keeps :data:`MIN_BRANCH_FRACTION`.
     activate_min_round : int, optional
         Clustering rounds before the split may activate at all (0: off).
     reset_shrink_factor : float or "off", optional

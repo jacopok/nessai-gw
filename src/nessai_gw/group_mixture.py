@@ -835,6 +835,40 @@ class PrimeSpaceTriangularGroupAction:
             + torch.arccos(torch.clamp(cos_star, -1.0, 1.0))
         )
 
+    def _equatorial(self, u, v):
+        """``(ra, sin_dec)`` of the flow's sky coordinates ``(sky_u, sky_v)``."""
+        # EqualAreaSky: (sky_u, sky_v) -> detector-frame unit vector.
+        Rt = self._sky_R.to(u.dtype)
+        lam_f = _TWO_PI * u
+        z_f = torch.clamp(1.0 - 2.0 * v, -1.0, 1.0)
+        rho = torch.sqrt(torch.clamp(1.0 - z_f * z_f, min=0.0))
+        dx = rho * torch.cos(lam_f)
+        dy = rho * torch.sin(lam_f)
+        dz = z_f
+        # detector-frame (flow) -> equatorial: v_eq = R^T v_det
+        sx = Rt[0, 0] * dx + Rt[1, 0] * dy + Rt[2, 0] * dz
+        sy = Rt[0, 1] * dx + Rt[1, 1] * dy + Rt[2, 1] * dz
+        sz = Rt[0, 2] * dx + Rt[1, 2] * dy + Rt[2, 2] * dz
+        norm = torch.sqrt(sx * sx + sy * sy + sz * sz + _EPS)
+        ra = torch.remainder(torch.atan2(sy, sx), _TWO_PI)
+        sin_dec = torch.clamp(sz / norm, -1.0, 1.0)
+        return ra, sin_dec
+
+    def split_coordinates(self, point_dict):
+        """``(cos theta_jn, z)`` at prime points: ``z = 1 - 2 sky_v``, the
+        sky's component along the frame's pole (the plane normal), and
+        ``cos theta_jn`` decoded from the ``theta_jn`` coordinate (with the
+        polarisation ellipse, at the decoded sky).  The diagonal split of
+        :class:`nessai_gw.clustering.DiagonalSplitClusterWrapper` compares
+        their moduli."""
+        u = point_dict[self._sky2d[0]]
+        v = point_dict[self._sky2d[1]]
+        ra = sin_dec = None
+        if self._ellipse is not None:
+            ra, sin_dec = self._equatorial(u, v)
+        cos_theta_jn = self._cos_theta_jn(point_dict[self._theta_jn], ra, sin_dec)
+        return cos_theta_jn, torch.clamp(1.0 - 2.0 * v, -1.0, 1.0)
+
     def set_gmst(self, gmst):
         """Move the group's detector frame (and the flow's sky frame it
         decodes) to the Earth's orientation ``gmst``."""
@@ -991,23 +1025,9 @@ class PrimeSpaceTriangularGroupAction:
         ``phase`` are left zero (the sheet's prediction not computed), for
         :meth:`in_fundamental_domain`, which tests the residuals.
         """
-        # EqualAreaSky: (sky_u, sky_v) -> detector-frame unit vector.
-        u = point_dict[self._sky2d[0]]
-        v = point_dict[self._sky2d[1]]
-        Rt = self._sky_R.to(u.dtype)
-        lam_f = _TWO_PI * u
-        z_f = torch.clamp(1.0 - 2.0 * v, -1.0, 1.0)
-        rho = torch.sqrt(torch.clamp(1.0 - z_f * z_f, min=0.0))
-        dx = rho * torch.cos(lam_f)
-        dy = rho * torch.sin(lam_f)
-        dz = z_f
-        # detector-frame (flow) -> equatorial: v_eq = R^T v_det
-        sx = Rt[0, 0] * dx + Rt[1, 0] * dy + Rt[2, 0] * dz
-        sy = Rt[0, 1] * dx + Rt[1, 1] * dy + Rt[2, 1] * dz
-        sz = Rt[0, 2] * dx + Rt[1, 2] * dy + Rt[2, 2] * dz
-        norm = torch.sqrt(sx * sx + sy * sy + sz * sz + _EPS)
-        ra = torch.remainder(torch.atan2(sy, sx), _TWO_PI)
-        sin_dec = torch.clamp(sz / norm, -1.0, 1.0)
+        ra, sin_dec = self._equatorial(
+            point_dict[self._sky2d[0]], point_dict[self._sky2d[1]]
+        )
 
         if self._arg_ab is not None:
             # arg-alpha-beta: (arg_alpha, arg_beta) = ((phase - psi) / pi - 1,

@@ -1338,6 +1338,11 @@ def test_prime_action_recovers_sign_cos_theta_jn(ellipse, coordinate):
     assert np.array_equal(
         aux["sign_ct"].numpy(), np.sign(np.cos(theta_jn))
     )
+    # the diagonal split's coordinates: cos theta_jn itself, and the sky's
+    # component along the plane normal
+    c, z = action.split_coordinates(points)
+    np.testing.assert_allclose(c.numpy(), np.cos(theta_jn), atol=1e-9)
+    np.testing.assert_allclose(z.numpy(), v_det[:, 2], atol=1e-12)
 
 
 @pytest.mark.parametrize("coordinate", ["angle", "cos"])
