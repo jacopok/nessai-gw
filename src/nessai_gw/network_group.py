@@ -469,6 +469,7 @@ def network_group_reparameterisations(
     chirp_distance_response="loudest",
     spin_chart="effective",
     fixed_sky=None,
+    time_pn_reference_frequency=None,
 ):
     """``reparameterisations`` dict for :func:`make_network_group_flow_proposal`.
 
@@ -530,6 +531,12 @@ def network_group_reparameterisations(
         The waveform's time to merger, ``"module:function"``, as in
         :func:`~nessai_gw.group_mixture.triangular_group_reparameterisations`.
         Default ``None`` (2PN).
+    time_pn_reference_frequency : float, optional
+        The frequency (Hz) at which the sampled time is already the
+        waveform's own arrival time, the 2PN step to the reference frequency
+        counted from there, as in
+        :func:`~nessai_gw.group_mixture.triangular_group_reparameterisations`.
+        Needs ``time_reference_frequency``.  Default ``None``.
     waveform_phase : str, optional
         The waveform's 22-mode phase, ``"module:function"``, as in
         :func:`~nessai_gw.group_mixture.triangular_group_reparameterisations`.
@@ -568,6 +575,7 @@ def network_group_reparameterisations(
         chirp_distance_response=chirp_distance_response,
         spin_chart=spin_chart,
         fixed_sky=fixed_sky,
+        time_pn_reference_frequency=time_pn_reference_frequency,
         **_chirp_distance_kwargs(
             geometry,
             chirp_distance and "luminosity_distance" in sampling_parameters,

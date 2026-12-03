@@ -394,6 +394,23 @@ def test_reparameterisations_use_the_barycentre(geometry):
     assert reps["theta_jn"]["update_bounds"] is False
 
 
+def test_reparameterisations_pn_reference_frequency(geometry):
+    """The 2PN step from a frequency where the time is exact: passed through
+    to the barycentre time, as for the triangle."""
+    reps = network_group_reparameterisations(
+        PARAMETERS, geometry, time_reference_frequency="adaptive",
+        time_pn_reference_frequency=140,
+    )
+    assert reps["geocent_time"]["pn_reference_frequency"] == 140.0
+    assert reps["geocent_time"]["reference_frequency"] == "adaptive"
+    np.testing.assert_allclose(reps["geocent_time"]["vertex"], geometry.timing_vertex)
+    assert "pn_reference_frequency" not in network_group_reparameterisations(
+        PARAMETERS, geometry, time_reference_frequency="adaptive")["geocent_time"]
+    with pytest.raises(ValueError, match="needs time_reference_frequency"):
+        network_group_reparameterisations(
+            PARAMETERS, geometry, time_pn_reference_frequency=140)
+
+
 def test_reparameterisations_default_to_chirp_distance(geometry):
     """The chirp distance is the default, at the loudest detector."""
     spec = network_group_reparameterisations(PARAMETERS, geometry)[
