@@ -122,6 +122,18 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
     slow for every flow draw); any smooth correction keeps the map exactly
     invertible, the fit only sets how well the coordinate decorrelates.
 
+    **An exact time at a fixed frequency.**  When the sampled time is
+    already the waveform's own arrival time at a frequency ``f0`` (mlgw_bns'
+    ``time_reference_frequency``: the time and the tidal merger shift are then
+    exact there), ``pn_reference_frequency=f0`` counts the 2PN time from
+    ``f0`` instead of from the merger, ``tau(f) = tau_2PN(f) - tau_2PN(f0)``:
+    the coordinate is exact at ``f0`` and only the step from ``f0`` to ``f``
+    is post-Newtonian.  The adaptive frequency is chosen with it (``f0`` is
+    always among the candidates); a ``time_to_merger`` must then give the time
+    from ``f0`` too.  Downward steps are accurate (the tides and the higher
+    orders grow with the frequency), so ``f0`` is best placed at the lower
+    edge of the late live sets' optimum, ~140 Hz for BNS in ET.
+
     ``reference_frequency="adaptive"`` chooses ``f`` before every training
     (:meth:`update`, on the training points) as the frequency that minimises
     the spread of ``t_f`` over them, as in the paper's Fig. 4; the search is a
@@ -187,6 +199,10 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
         read for ``time_to_merger`` (``None``: zero).
     correction_degree : int, optional
         Degree of the polynomial correction to 2PN (default 2).
+    pn_reference_frequency : float, optional
+        Frequency (Hz) at which the sampled time is already the waveform's
+        own arrival time: the 2PN time is counted from it (see above).
+        Default None: from the merger.
     fixed_sky : (float, float), optional
         ``(ra, dec)`` of a sky that is not sampled (delta-function priors):
         the delay (and the Doppler factor) at it, and ``ra``, ``dec`` not
@@ -215,6 +231,7 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
         tides=("lambda_1", "lambda_2"),
         correction_degree=2,
         fixed_sky=None,
+        pn_reference_frequency=None,
         prior=None,
         rng=None,
         **kwargs,
@@ -302,6 +319,14 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
             raise ValueError(f"`tides` must name two parameters; got {tides}")
         self._correction_degree = int(correction_degree)
         self._correction = None
+        self._pn_reference_frequency = (
+            None if pn_reference_frequency is None
+            else float(pn_reference_frequency)
+        )
+        if self._pn_reference_frequency is not None and not (
+            self._pn_reference_frequency > 0
+        ):
+            raise ValueError("`pn_reference_frequency` must be positive")
         if time_to_merger is not None and self.reference_frequency is None:
             raise ValueError("`time_to_merger` needs a `reference_frequency`")
         if self.reference_frequency is not None:
@@ -376,10 +401,19 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
         return params
 
     def _tau_2pn(self, params, frequency):
-        return pn_time_to_merger(
+        """The 2PN time from ``frequency`` to the merger or, with
+        ``pn_reference_frequency``, to that frequency's moment."""
+        tau = pn_time_to_merger(
             params["chirp_mass"], params["mass_ratio"], params["chi_1"],
             params["chi_2"], frequency,
         )
+        f0 = getattr(self, "_pn_reference_frequency", None)
+        if f0 is not None:
+            tau = tau - pn_time_to_merger(
+                params["chirp_mass"], params["mass_ratio"], params["chi_1"],
+                params["chi_2"], f0,
+            )
+        return tau
 
     def _features(self, params):
         """Polynomial features for the correction, standardised on the
@@ -456,6 +490,10 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
         if self.adaptive:
             low, high = self.frequency_range
             freqs = np.geomspace(low, high, 97)
+            f0 = getattr(self, "_pn_reference_frequency", None)
+            if f0 is not None and low <= f0 <= high:
+                # the exact coordinate is always a candidate
+                freqs = np.unique(np.append(freqs, f0))
             tau_grid = None
             if waveform is not None:
                 tau_grid = np.asarray(waveform(params, freqs), dtype=float)
@@ -470,6 +508,8 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
                 # refine between the neighbouring grid points
                 fine = np.geomspace(freqs[max(i - 1, 0)],
                                     freqs[min(i + 1, len(freqs) - 1)], 17)
+                if f0 is not None and fine[0] <= f0 <= fine[-1]:
+                    fine = np.unique(np.append(fine, f0))
                 if waveform is not None:
                     fine_grid = np.asarray(waveform(params, fine), dtype=float)
                 else:
@@ -546,7 +586,7 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
             ("_time_to_merger", None), ("_time_to_merger_fn", None),
             ("_tides", ("lambda_1", "lambda_2")), ("_correction_degree", 2),
             ("_correction", None), ("_time", "geocent_time"),
-            ("_origin_shift", 0.0),
+            ("_origin_shift", 0.0), ("_pn_reference_frequency", None),
         ):
             state.setdefault(key, value)
         self.__dict__.update(state)

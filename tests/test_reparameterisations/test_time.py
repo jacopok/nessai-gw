@@ -692,3 +692,94 @@ def test_pickled_before_fixed_sky():
     want = geocenter_time_delay(ET_EMR_VERTEX, greenwich_mean_sidereal_time(REFERENCE_TIME),
                                 1.0, 0.2)
     np.testing.assert_allclose(reparam._delay(x), want)
+
+
+# --- an exact time at a fixed frequency (pn_reference_frequency) ----------------
+
+def test_pn_reference_frequency_counts_2pn_from_f0():
+    """At f0 the shift is zero (the sampled time is exact there); at f it is
+    tau_2PN(f) - tau_2PN(f0), up to the recentring tau_ref."""
+    f0 = 140.0
+    x = _full_points(500, 21)
+    exact = _ref_reparam(reference_frequency=f0, pn_reference_frequency=f0)
+    plain = _ref_reparam(reference_frequency=None)
+    exact.update(x)
+    _, a, _ = _forward(exact, x)
+    _, b, _ = _forward(plain, x)
+    np.testing.assert_allclose(a["t_det"] - np.median(a["t_det"]),
+                               b["t_det"] - np.median(b["t_det"]), atol=1e-12)
+    low = _ref_reparam(reference_frequency=40.0, pn_reference_frequency=f0)
+    low.update(x)
+    params = low._params(x)
+    tau = (pn_time_to_merger(params["chirp_mass"], params["mass_ratio"],
+                             params["chi_1"], params["chi_2"], 40.0)
+           - pn_time_to_merger(params["chirp_mass"], params["mass_ratio"],
+                               params["chi_1"], params["chi_2"], f0))
+    _, c, _ = _forward(low, x)
+    np.testing.assert_allclose((b["t_det"] - c["t_det"]) * SCALE,
+                               tau - low._tau_ref, rtol=0, atol=1e-12)
+
+
+def test_pn_reference_frequency_round_trip_and_adaptive():
+    """Points exact at f0 (the waveform's time) with a spread in the masses:
+    the adaptive search keeps f0 or goes below it, and the map inverts."""
+    f0 = 140.0
+    reparam = _ref_reparam("adaptive", doppler_vector=DOPPLER,
+                           frequency_range=(8.0, 300.0), pn_reference_frequency=f0)
+    plain = _ref_reparam(reference_frequency=None)
+    x = _full_points(2000, 22)
+    mc_earth = x["chirp_mass"] * doppler_factor(x["ra"], x["dec"], DOPPLER)
+    # the arrival time at 60 Hz is the same: in the exact-at-f0 coordinate
+    # that is t_det = tau(60) - tau(f0) + const
+    tau = (pn_time_to_merger(mc_earth, x["mass_ratio"], x["chi_1"], x["chi_2"], 60.0)
+           - pn_time_to_merger(mc_earth, x["mass_ratio"], x["chi_1"], x["chi_2"], f0))
+    rng = np.random.default_rng(23)
+    target = tau - np.median(tau) + rng.normal(0, 1e-5, len(x))
+    _, t_det, _ = _forward(plain, x)
+    x["geocent_time"] = x["geocent_time"] + (target - t_det["t_det"] * SCALE)
+    reparam.update(x)
+    assert reparam.reference_frequency == pytest.approx(60.0, rel=0.05)
+    x_out, x_prime, log_j = _forward(reparam, x)
+    y = x.copy()
+    y["geocent_time"] = 0.0
+    back, _, log_j_back = reparam.inverse_reparameterise(y, x_prime, np.zeros(len(x)))
+    np.testing.assert_allclose(back["geocent_time"], x["geocent_time"], rtol=0, atol=1e-6)
+
+
+def test_pn_reference_frequency_is_a_candidate_and_old_pickles_lack_it():
+    import pickle
+
+    f0 = 140.0
+    reparam = _ref_reparam("adaptive", frequency_range=(8.0, 300.0),
+                           pn_reference_frequency=f0)
+    x = _full_points(400, 24, t_spread=1e-6)  # t_det already exact at f0
+    plain = _ref_reparam(reference_frequency=None)
+    _, t_det, _ = _forward(plain, x)
+    x["geocent_time"] = x["geocent_time"] - t_det["t_det"] * SCALE  # t_det = 0
+    reparam.update(x)
+    assert reparam.reference_frequency == pytest.approx(f0)
+    state = reparam.__dict__.copy()
+    state.pop("_pn_reference_frequency")
+    old = DetectorCenterTimeReparameterisation.__new__(
+        DetectorCenterTimeReparameterisation)
+    old.__dict__.update(state)
+    assert pickle.loads(pickle.dumps(old))._pn_reference_frequency is None
+    with pytest.raises(ValueError, match="positive"):
+        _ref_reparam(140.0, pn_reference_frequency=-1.0)
+
+
+def test_triangular_wiring_pn_reference_frequency():
+    from nessai_gw.group_mixture import triangular_group_reparameterisations
+
+    names = ["chirp_mass", "mass_ratio", "chi_1", "chi_2", "ra", "dec",
+             "theta_jn", "psi", "phase", "geocent_time"]
+    reps = triangular_group_reparameterisations(
+        names, REFERENCE_TIME, time_reference_frequency="adaptive",
+        time_pn_reference_frequency=140,
+    )
+    assert reps["geocent_time"]["pn_reference_frequency"] == 140.0
+    assert "pn_reference_frequency" not in triangular_group_reparameterisations(
+        names, REFERENCE_TIME, time_reference_frequency="adaptive")["geocent_time"]
+    with pytest.raises(ValueError, match="needs time_reference_frequency"):
+        triangular_group_reparameterisations(
+            names, REFERENCE_TIME, time_pn_reference_frequency=140)

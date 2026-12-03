@@ -1733,6 +1733,7 @@ def triangular_group_reparameterisations(
     time_reference_frequency=None,
     time_frequency_range=(8.0, 300.0),
     time_to_merger=None,
+    time_pn_reference_frequency=None,
     waveform_phase=None,
     sheet_phase=None,
     chirp_distance_response="loudest",
@@ -1937,6 +1938,13 @@ def triangular_group_reparameterisations(
         the time is then 2PN plus a correction fitted to the waveform at every
         training, tides included.  Needs ``time_reference_frequency``.
         Default ``None`` (2PN).
+    time_pn_reference_frequency : float, optional
+        The frequency (Hz) at which the sampled time is already the
+        waveform's own arrival time (mlgw_bns' ``time_reference_frequency``):
+        the 2PN time is counted from it, so the coordinate is exact there
+        (``pn_reference_frequency`` of
+        :class:`~nessai_gw.reparameterisations.DetectorCenterTimeReparameterisation`).
+        Needs ``time_reference_frequency``.  Default ``None``.
     waveform_phase : str, optional
         ``"module:function"`` giving the phase of the waveform's 22 mode (see
         :class:`~nessai_gw.reparameterisations.PolarisationPhaseReparameterisation`):
@@ -2095,6 +2103,8 @@ def triangular_group_reparameterisations(
         _rank[time_name] = -2
     elif time_to_merger is not None:
         raise ValueError("time_to_merger needs time_reference_frequency")
+    if time_pn_reference_frequency is not None and time_reference_frequency is None:
+        raise ValueError("time_pn_reference_frequency needs time_reference_frequency")
     if waveform_phase is not None:
         missing = {"chirp_mass", "mass_ratio", "phase"} - set(sampling_parameters)
         if missing or phase_coordinates == "arg-alpha-beta":
@@ -2211,6 +2221,10 @@ def triangular_group_reparameterisations(
                     reps[name]["doppler_vector"] = [
                         float(v) for v in np.asarray(doppler_vector, dtype=float)
                     ]
+                if time_pn_reference_frequency is not None:
+                    reps[name]["pn_reference_frequency"] = float(
+                        time_pn_reference_frequency
+                    )
                 if time_to_merger is not None:
                     reps[name]["time_to_merger"] = time_to_merger
                     reps[name]["tides"] = (
