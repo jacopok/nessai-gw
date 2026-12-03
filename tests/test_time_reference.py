@@ -92,12 +92,16 @@ def test_pn_time_scale():
         T.pn_time_scale(1.45, 1.25, 0.0, 0.1, 140.0))
 
 
+def toy_t0_k(mass_1, mass_2):
+    """the toy's merger time and Newtonian phase coefficient"""
+    return 0.01 * (mass_1 + mass_2 - 2.7), 3 / 128 * (
+        np.pi * 4.925491e-6 * (mass_1 * mass_2) ** 0.6 / (mass_1 + mass_2) ** 0.2) ** (-5 / 3)
+
+
 def toy_source(frequency_array, mass_1, mass_2, theta_jn, phase, **kwargs):
     """a 22-only toy, its merger later for heavier masses, and a 44 mode"""
     assert not set(kwargs) & set(T.TIME_REFERENCE_ARGUMENTS)
-    t0 = 0.01 * (mass_1 + mass_2 - 2.7)
-    k = 3 / 128 * (np.pi * 4.925491e-6 * (mass_1 * mass_2) ** 0.6
-                   / (mass_1 + mass_2) ** 0.2) ** (-5 / 3)
+    t0, k = toy_t0_k(mass_1, mass_2)
     f = np.maximum(np.asarray(frequency_array, dtype=float), 1.0)
     h = h22(f, t0=t0, k=k, phase=2 * phase)
     plus = (1 + np.cos(theta_jn) ** 2) / 2 * h
@@ -194,3 +198,41 @@ def test_lal_approximants(approximant, spins):
     band = (f > 25) & (f < 900)
     np.testing.assert_allclose(out["plus"][band] / raw["plus"][band],
                                out["cross"][band] / raw["cross"][band], rtol=1e-10)
+
+
+def test_wrapper_moves_time_to_merger_and_follows_the_output_frequencies():
+    """bilby_xG's per-mode outputs: time_to_merger is then offset at f0 (as
+    mlgw_bns'); a relative-binning source on its full grid (fiducial = 1)
+    although frequency_bin_edges is given."""
+    def per_mode(frequency_array, mass_1, mass_2, theta_jn, phase, fiducial, **kwargs):
+        f = frequency_array if fiducial == 1 else kwargs["frequency_bin_edges"]
+        h = toy_source(f, mass_1, mass_2, theta_jn, phase, **kwargs)
+        t0, k = toy_t0_k(mass_1, mass_2)
+        return {"2,2": h | {"time_to_merger": -t22(np.asarray(f), t0=t0, k=k)}}
+
+    model = T.time_referenced_source_model(per_mode, h22_model=toy_h22)
+    full, edges = np.linspace(20, 500, 400), np.geomspace(20, 500, 37)
+    offset = 0.9
+    other = dict(INJ, mass_1=1.6, mass_2=1.3)
+    for fiducial, f in ((0, edges), (1, full)):
+        out = model(full, **other, fiducial=fiducial, frequency_bin_edges=edges,
+                    time_reference_frequency=140.0, time_reference_offset=offset)["2,2"]
+        assert out["plus"].shape == out["time_to_merger"].shape == f.shape
+    tangent = T.tangent_22(lambda y: toy_h22(y, **other), 140.0, 1.0)
+    ttm = model(np.array([140.0]), **other, fiducial=1, time_reference_frequency=140.0,
+                time_reference_offset=offset)["2,2"]["time_to_merger"]
+    assert ttm[0] == pytest.approx(offset, abs=1e-8)
+    t0, k = toy_t0_k(other["mass_1"], other["mass_2"])
+    assert T.time_at(tangent) == pytest.approx(t22(140.0, t0=t0, k=k), abs=1e-8)
+    with pytest.raises(ValueError, match="neither"):
+        T._output_frequencies({"plus": np.ones(3)}, full, edges)
+
+
+#: a module-level wrapped source, as a pickled likelihood needs it
+pickled_source = T.time_referenced_source_model(
+    toy_source, h22_model=toy_h22, module=__name__, name="pickled_source")
+
+
+def test_wrapper_pickles_by_reference():
+    import pickle
+    assert pickle.loads(pickle.dumps(pickled_source)) is pickled_source

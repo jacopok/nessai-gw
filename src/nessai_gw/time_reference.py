@@ -192,7 +192,7 @@ def lal_h22_model(frequencies, **parameters):
 
     kwargs = dict(parameters)
     for key in ("frequency_bin_edges", "minimum_frequency", "maximum_frequency",
-                *TIME_REFERENCE_ARGUMENTS):
+                "fiducial", "time_to_merger", *TIME_REFERENCE_ARGUMENTS):
         kwargs.pop(key, None)
     kwargs["frequencies"] = np.asarray(frequencies, dtype=float)
     kwargs["mode_array"] = [[2, 2]]
@@ -210,7 +210,8 @@ def lal_h22_model(frequencies, **parameters):
     return np.asarray(out["plus"])
 
 
-def time_referenced_source_model(source_model, h22_model=lal_h22_model):
+def time_referenced_source_model(source_model, h22_model=lal_h22_model, module=None,
+                                 name=None):
     """``source_model`` (a bilby frequency-domain source model) with the
     waveform arguments ``time_reference_frequency`` (Hz) and
     ``time_reference_offset`` (s, default 0), as bilby_xG's mlgw_bns
@@ -229,8 +230,19 @@ def time_referenced_source_model(source_model, h22_model=lal_h22_model):
     None``: a translation; the phase parameter keeps the source's meaning).
     For an injection to stay the same signal, give the run
     ``time_reference_offset = time_reference_offset_at(...)`` of the
-    injection: its shift is then zero.  The returned function has
-    ``source_model``'s signature (bilby infers the parameters from it).
+    injection: its shift is then zero.  A ``"time_to_merger"`` entry (s
+    before ``geocent_time``, bilby_xG's) moves with the time.  The returned
+    function has ``source_model``'s signature (bilby infers the parameters
+    from it).
+
+    The frequencies of the output are those of ``frequency_bin_edges`` (a
+    waveform argument) if the output has their length (bilby_xG's sources,
+    and the relative-binning ones away from their fiducial), else the first
+    argument's.
+
+    ``module``, ``name``: where the returned function is assigned (``name``
+    in the module ``module``), for it to pickle by reference, as a
+    likelihood holding its waveform generator does.
     """
     signature = inspect.signature(source_model)
 
@@ -252,15 +264,17 @@ def time_referenced_source_model(source_model, h22_model=lal_h22_model):
             return out
         if out is None:
             return out
-        # the source's frequencies: bilby_xG's sources (and bilby's
-        # relative binning) evaluate on frequency_bin_edges when given
-        frequencies = parameters.pop(next(iter(signature.parameters)))
-        frequencies = extra.get("frequency_bin_edges", frequencies)
+        frequencies = _output_frequencies(
+            out, parameters.pop(next(iter(signature.parameters))),
+            extra.get("frequency_bin_edges"))
         tangent = _tangent(h22_model, float(frequency), parameters | extra)
-        return _shift(out, np.asarray(frequencies, dtype=float), tangent, offset)
+        return _shift(out, frequencies, tangent, offset)
 
     model.__signature__ = signature
-    model.__name__ = getattr(source_model, "__name__", "model") + "_time_referenced"
+    model.__name__ = name or getattr(source_model, "__name__", "model") + "_time_referenced"
+    model.__qualname__ = model.__name__
+    if module is not None:
+        model.__module__ = module
     model.__doc__ = (f"{model.__name__}: time_referenced_source_model of "
                      f"{getattr(source_model, '__name__', source_model)}.")
     model.__wrapped_source_model__ = source_model
@@ -290,9 +304,35 @@ def _tangent(h22_model, frequency, parameters):
     return tangent_22(lambda f: h22_model(f, **parameters), frequency, tau)
 
 
+def _polarisation(out):
+    """one polarisation array of ``out`` (polarisations or per mode)"""
+    if "plus" in out:
+        return out["plus"]
+    return _polarisation(next(v for v in out.values() if isinstance(v, dict)))
+
+
+def _output_frequencies(out, frequency_array, bin_edges):
+    n = np.shape(_polarisation(out))[-1]
+    for candidate in (bin_edges, frequency_array):
+        if candidate is not None and np.shape(candidate)[-1] == n:
+            return np.asarray(candidate, dtype=float)
+    raise ValueError(f"the source gave {n} frequencies, neither frequency_array's "
+                     "nor frequency_bin_edges' number")
+
+
 def _shift(out, frequencies, tangent, offset):
     if "plus" in out:
-        return {k: apply_tangent(v, frequencies, tangent, offset) for k, v in out.items()}
+        moved = {}
+        for key, value in out.items():
+            if key in ("plus", "cross"):
+                moved[key] = apply_tangent(value, frequencies, tangent, offset)
+            elif key == "time_to_merger":
+                # t(f) -> t(f) + dt, dt = -offset - t22(f0): the 22 then
+                # passes f0 at -offset (time_to_merger = -t)
+                moved[key] = np.asarray(value) + offset + time_at(tangent)
+            else:
+                moved[key] = value
+        return moved
     return {mode: (_shift(v, frequencies, tangent, offset) if isinstance(v, dict) else v)
             for mode, v in out.items()}
 
