@@ -181,6 +181,12 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
     phase_offset_parameters : sequence of str, optional
         The x-space parameters ``phase_offset`` reads (added to
         ``requires``).
+    linear_free : :class:`~nessai_gw.linear_free.LinearFreeModel`, optional
+        Measure the phase as the waveform's own linear-free phase (a
+        variant of cogwheel's linear-free coordinates, with the phase too):
+        ``c0(theta) / 2`` added, emulated, refitted at every :meth:`update`
+        and used only if it concentrates ``delta_phase`` over the training
+        points.  Not with ``waveform_phase``.
     prior : optional
         Accepted for registry compatibility and ignored (the flow models the
         prime coordinate directly).
@@ -234,6 +240,7 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
         tides=("lambda_1", "lambda_2"),
         phase_offset=None,
         phase_offset_parameters=(),
+        linear_free=None,
         prior=None,
         rng=None,
         **kwargs,
@@ -307,6 +314,13 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
             if self.doppler_vector is not None:
                 self.requires += ["ra", "dec"]
         self.set_phase_offset(phase_offset, phase_offset_parameters)
+        self._linear_free = linear_free
+        self._lf_on = False
+        if linear_free is not None:
+            if waveform_phase is not None:
+                raise ValueError("`linear_free` replaces `waveform_phase`")
+            self.requires = list(dict.fromkeys(
+                list(self.requires) + [n for n in linear_free.parameters if n != "phase"]))
         if hasattr(self, "inverse_input_parameters"):
             self.inverse_input_parameters = list(
                 dict.fromkeys(
@@ -423,6 +437,9 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
     def _shift(self, x):
         """``a(theta) / 2 + phase_offset(x)``: what is added to the phase."""
         exact = self._exact_offset(x)
+        lf = getattr(self, "_linear_free", None)
+        if lf is not None and self._lf_on:
+            exact = exact + lf.phase_shift(x)
         if getattr(self, "_offset", None) is None:
             return exact
         return 0.5 * (self._features(self._params(x)) @ self._offset["beta"]) + exact
@@ -467,12 +484,32 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
             return
         if getattr(self, "_observed", None) is not None:
             self._refit_observed(x)
+        if getattr(self, "_linear_free", None) is not None:
+            self._update_linear_free(x)
+            if getattr(self, "_observed", None) is not None:
+                self._refit_observed(x)
         if self._waveform() is None:
             return
         self.fit_offset(x, x["phase"] + self._psi_sign(x) * x["psi"]
                         + self._observed_term(x) + self._exact_offset(x))
         if getattr(self, "_observed", None) is not None:
             self._refit_observed(x)
+
+    def _update_linear_free(self, x):
+        """Refit the linear-free model and keep its phase if it
+        concentrates ``delta_phase`` beyond the noise (as :meth:`fit_offset`
+        decides for the waveform phase)."""
+        lf = self._linear_free
+        lf.fit(x)
+        base = (x["phase"] + self._psi_sign(x) * x["psi"] + self._observed_term(x)
+                + self._exact_offset(x))
+        r0 = float(self._concentration(base))
+        r1 = float(self._concentration(base + lf.phase_shift(x)))
+        gain = np.log(max(1.0 - r0, 1e-300) / max(1.0 - r1, 1e-300))
+        self._lf_on = bool(lf.state is not None and gain > 4.0 * np.sqrt(2.0 / len(x)))
+        logger.info("Linear-free phase %s: 1 - concentration of delta_phase %.3g, "
+                    "%.3g after the shift", "on" if self._lf_on else "off",
+                    1.0 - r0, 1.0 - r1)
 
     def fit_offset(self, x, base):
         """Choose the reference frequency and fit the offset so that
@@ -576,7 +613,7 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
             ("_tides", ("lambda_1", "lambda_2")),
             ("reference_frequency", None), ("_offset", None), ("_observed", None),
             ("_phase_offset", None), ("_phase_offset_fn", None),
-            ("_phase_offset_parameters", ()),
+            ("_phase_offset_parameters", ()), ("_linear_free", None), ("_lf_on", False),
         ):
             state.setdefault(key, value)
         self.__dict__.update(state)

@@ -191,6 +191,12 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
         ``(ra, dec)`` of a sky that is not sampled (delta-function priors):
         the delay (and the Doppler factor) at it, and ``ra``, ``dec`` not
         required.  Default None: the point's own.
+    linear_free : :class:`~nessai_gw.linear_free.LinearFreeModel`, optional
+        Measure the time as the waveform's own linear-free time (a variant
+        of cogwheel's): ``t_det - (c1(theta) / 2 pi - const)``, emulated,
+        refitted at every :meth:`update`, and used only if it narrows
+        ``t_det`` over the training points.  Not with
+        ``reference_frequency``.
     prior : optional
         Accepted for registry compatibility and ignored.
     """
@@ -215,6 +221,7 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
         tides=("lambda_1", "lambda_2"),
         correction_degree=2,
         fixed_sky=None,
+        linear_free=None,
         prior=None,
         rng=None,
         **kwargs,
@@ -308,6 +315,13 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
             self.requires += [chirp_mass, mass_ratio] + list(self._spins or [])
             if time_to_merger is not None:
                 self.requires += list(self._tides or [])
+        self._linear_free = linear_free
+        self._lf_on = False
+        if linear_free is not None:
+            if self.reference_frequency is not None:
+                raise ValueError("`linear_free` replaces `reference_frequency`")
+            self.requires += [n for n in linear_free.parameters
+                              if n not in self.requires and n != self._time]
 
         if hasattr(self, "inverse_input_parameters"):
             self.inverse_input_parameters = list(
@@ -432,6 +446,9 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
 
     def _shift(self, x):
         """``tau(f) - tau_ref`` (s): what is subtracted from ``t_det``."""
+        lf = getattr(self, "_linear_free", None)
+        if lf is not None:
+            return lf.time_shift(x) if self._lf_on else 0.0
         if self.reference_frequency is None:
             return 0.0
         tau = self._tau(x)
@@ -447,7 +464,20 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
         the one that minimises the spread of the coordinate over ``x`` (the
         training points); with ``time_to_merger``, refit the correction to
         2PN there; with any reference frequency, recentre ``tau_ref`` on
-        them."""
+        them.  With ``linear_free``, refit it and keep it if it narrows
+        ``t_det``."""
+        if getattr(self, "_linear_free", None) is not None and len(x) >= 2:
+            lf = self._linear_free
+            lf.fit(x)
+            t_det = self._relative_time(x) + self._delay(x)
+            before = float(np.std(t_det))
+            after = float(np.std(t_det - lf.time_shift(x)))
+            self._lf_on = bool(lf.state is not None
+                               and after < before * (1 - 3 / np.sqrt(2 * len(x))))
+            logger.info("Linear-free time %s: spread of t_det over the training "
+                        "points %.3g ms, %.3g ms after the shift",
+                        "on" if self._lf_on else "off", 1e3 * before, 1e3 * after)
+            return
         if self.reference_frequency is None or len(x) < 2:
             return
         t_det = self._relative_time(x) + self._delay(x)
@@ -546,7 +576,7 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
             ("_time_to_merger", None), ("_time_to_merger_fn", None),
             ("_tides", ("lambda_1", "lambda_2")), ("_correction_degree", 2),
             ("_correction", None), ("_time", "geocent_time"),
-            ("_origin_shift", 0.0),
+            ("_origin_shift", 0.0), ("_linear_free", None), ("_lf_on", False),
         ):
             state.setdefault(key, value)
         self.__dict__.update(state)
