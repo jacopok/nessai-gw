@@ -10,7 +10,7 @@ from nessai.reparameterisations import (
 from .chirp_distance import ChirpDistanceReparameterisation
 from .distance import DistanceReparameterisation
 from .inclination import PolarisationEllipseReparameterisation
-from .mass import DopplerChirpMassReparameterisation
+from .mass import ChirpMassProbitReparameterisation, DopplerChirpMassReparameterisation
 from .phase import (
     ArgAlphaBetaReparameterisation,
     DeltaPhaseReparameterisation,
@@ -153,6 +153,11 @@ known_reparameterisations.add_reparameterisation(
 known_reparameterisations.add_reparameterisation(
     "doppler-chirp-mass",
     DopplerChirpMassReparameterisation,
+    {},
+)
+known_reparameterisations.add_reparameterisation(
+    "chirp-mass-probit",
+    ChirpMassProbitReparameterisation,
     {},
 )
 known_reparameterisations.add_reparameterisation(

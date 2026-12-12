@@ -105,6 +105,7 @@ class ChirpDistanceReparameterisation(Reparameterisation):
         prior=None,
         rng=None,
         response="loudest",
+        log=False,
         **kwargs,
     ):
         parent_params = inspect.signature(
@@ -176,11 +177,14 @@ class ChirpDistanceReparameterisation(Reparameterisation):
                 f"response must be one of {self.RESPONSES}; got {response!r}"
             )
         self.response = response
+        self.log = bool(log)
         logger.info(
             "ChirpDistanceReparameterisation: %s",
             f"reference detector k0={self.k0}" if response == "loudest"
             else f"network response of {len(self.tensors)} detectors",
         )
+        if self.log:
+            logger.info("ChirpDistanceReparameterisation: log chirp distance")
 
         self._chirp_mass = chirp_mass
         self._theta_jn = theta_jn
@@ -234,7 +238,13 @@ class ChirpDistanceReparameterisation(Reparameterisation):
 
     def reparameterise(self, x, x_prime, log_j, **kwargs):
         c = x[self._chirp_mass] ** (5.0 / 6.0) * self._abs_r(x)
-        x_prime[self.prime_parameters[0]] = x["luminosity_distance"] / c
+        y = x["luminosity_distance"] / c
+        if getattr(self, "log", False):
+            # ln y: d ln y / d d_L = 1 / d_L
+            with np.errstate(divide="ignore", invalid="ignore"):
+                x_prime[self.prime_parameters[0]] = np.log(y)
+                return x, x_prime, log_j - np.log(x["luminosity_distance"])
+        x_prime[self.prime_parameters[0]] = y
         log_j = log_j - np.log(c)
         return x, x_prime, log_j
 
@@ -243,6 +253,11 @@ class ChirpDistanceReparameterisation(Reparameterisation):
         # check rejects
         with np.errstate(invalid="ignore"):
             c = x[self._chirp_mass] ** (5.0 / 6.0) * self._abs_r(x)
+        if getattr(self, "log", False):
+            with np.errstate(invalid="ignore", over="ignore"):
+                distance = np.exp(x_prime[self.prime_parameters[0]]) * c
+                x["luminosity_distance"] = distance
+                return x, x_prime, log_j + np.log(distance)
         distance = x_prime[self.prime_parameters[0]] * c
         x["luminosity_distance"] = distance
         return x, x_prime, log_j + np.log(c)
@@ -250,4 +265,5 @@ class ChirpDistanceReparameterisation(Reparameterisation):
     def __setstate__(self, state):
         # checkpoints pickled before the network response
         state.setdefault("response", "loudest")
+        state.setdefault("log", False)
         self.__dict__.update(state)

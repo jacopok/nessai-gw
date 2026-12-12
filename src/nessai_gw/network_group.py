@@ -91,6 +91,9 @@ _TWO_PI = 2.0 * np.pi
 
 #: Size of the polarisation/phase group.
 POLARISATION_PHASE_GROUP_SIZE = 4
+#: Size of each of the two-site reflections (``inclination_flip``,
+#: ``sky_reflection``) of :class:`PrimeSpacePolarisationPhaseAction`.
+REFLECTION_GROUP_SIZE = 2
 
 #: Interferometers closer than this (metres) are one site (ET's triangle arms
 #: are ~10 km apart; the closest planned separated sites are ~1000 km).
@@ -364,19 +367,68 @@ class PrimeSpacePolarisationPhaseAction:
 
     The fundamental domain is ``psi_prime, delta_phase in [-1, 0)`` shifted by
     ``psi_offset`` / ``delta_offset`` (radians of ``psi`` / ``delta_phase``).
+
+    Two optional reflections, for a network of two (nearly aligned) sites,
+    each an involution commuting with the quarter turn ``g`` and with each
+    other, so the group is ``Z4 x Z2 [x Z2]``, mode ``k + 4 f_I [+ 4 n_I f_S]``
+    applying ``g^k I^f_I S^f_S`` (factor sizes ``(4, 2[, 2])``):
+
+    * ``inclination_flip`` ``I``: ``theta_jn_prime -> -theta_jn_prime``,
+      ``psi -> -psi``, ``phase -> phase + pi`` (``delta_phase`` unchanged
+      off the ``psi = 0`` seam; ``psi_prime -> -psi_prime``).  For one
+      detector, or two whose arms are nearly aligned (LIGO Hanford and
+      Livingston), flipping the inclination at a fixed sky is a near-exact
+      degeneracy of the response (``F_x h_x`` changes sign, ``psi`` absorbs
+      it): the face-on / face-off modes.  On psi and phase relative to a
+      :class:`~nessai_gw._ellipse.ResponseFit`, the residuals transform as
+      the angles.  The precessing-spin coordinates pass through (the
+      ``cogwheel`` chart's ``phi_jl`` angle already follows the flip:
+      measured on GW150914 / GW190521 live sets, adding ``phi_jl + pi``
+      takes a third to half of the images below the likelihood threshold).
+      The domain gains ``theta_jn_prime <= 0`` (face-on half, the seam at
+      edge-on), which :class:`~nessai_gw.group_mixture.SkyOctantProbit`
+      (``theta_half=True``) maps to a normal, so the flow sees no wall.
+    * ``sky_reflection`` ``S``: ``sky_u -> -sky_u`` (mod 1), the reflection
+      of the baseline-frame sky through the plane that contains the baseline
+      and is perpendicular to the sites' mean vertical (cogwheel's
+      ``phi_net -> -phi_net``, Roulet et al. 2022, Eq. 27a): overhead <->
+      underfoot.  It keeps the angle to the baseline, so both arrival times
+      at a fixed barycentre time, and for detectors with arms in the local
+      horizontal it flips ``F_x`` alone (exact for one site, approximate
+      for two).  The domain gains ``sky_u mod 1 < 1/2``; seams at
+      ``beta = 0, pi``, the horizon directions perpendicular to the
+      baseline where the antenna patterns are weakest.  Needs a probit
+      ``sky_u`` (not a circular one).
+
+    How far the data break either is absorbed by the per-element weights;
+    importance sampling corrects the rest.
     """
 
-    def __init__(self, prime_names, psi_offset=0.0, delta_offset=0.0):
+    def __init__(self, prime_names, psi_offset=0.0, delta_offset=0.0,
+                 inclination_flip=False, sky_reflection=False):
         self.psi_offset = float(psi_offset)
         self.delta_offset = float(delta_offset)
-        self.group_size = POLARISATION_PHASE_GROUP_SIZE
-        self.mode_factor_sizes = (POLARISATION_PHASE_GROUP_SIZE,)
+        self.inclination_flip = bool(inclination_flip)
+        self.sky_reflection = bool(sky_reflection)
+        sizes = [POLARISATION_PHASE_GROUP_SIZE]
+        if self.inclination_flip:
+            sizes.append(REFLECTION_GROUP_SIZE)
+        if self.sky_reflection:
+            sizes.append(REFLECTION_GROUP_SIZE)
+        self.mode_factor_sizes = tuple(sizes)
+        self.group_size = int(np.prod(sizes))
         self.bind(prime_names)
+
+    def __setstate__(self, state):
+        # pickled before the reflections existed
+        state.setdefault("inclination_flip", False)
+        state.setdefault("sky_reflection", False)
+        self.__dict__.update(state)
 
     @property
     def sky_u_period(self):
         """Width of the fundamental domain in ``sky_u``."""
-        return 1.0
+        return 0.5 if getattr(self, "sky_reflection", False) else 1.0
 
     def bind(self, prime_names):
         names = list(prime_names)
@@ -390,13 +442,16 @@ class PrimeSpacePolarisationPhaseAction:
                 ("psi_prime", "psi_prime" in names),
                 ("delta_phase", self._delta is not None),
                 ("theta_jn_prime", "theta_jn_prime" in names),
+                ("sky_u", "sky_u" in names
+                 or not getattr(self, "sky_reflection", False)),
             ) if not ok
         ]
         if missing:
             raise RuntimeError(
                 f"prime space is missing {missing}, which the polarisation/"
                 "phase group action needs (single-angle psi, "
-                "polarisation-phase phase, fixed-bounds angle-sine theta_jn); "
+                "polarisation-phase phase, fixed-bounds angle-sine theta_jn"
+                "; the baseline-frame sky_u with sky_reflection); "
                 f"got {names}."
             )
 
@@ -413,11 +468,36 @@ class PrimeSpacePolarisationPhaseAction:
         sign = self._sign(point_dict["theta_jn_prime"], psi.dtype)
         return psi, delta - sign * psi, sign
 
+    def _factors(self, modes):
+        """``(k, f_I, f_S)`` of the mode index (``f`` None when off)."""
+        k = torch.remainder(modes, POLARISATION_PHASE_GROUP_SIZE)
+        rest = torch.div(modes, POLARISATION_PHASE_GROUP_SIZE,
+                         rounding_mode="floor")
+        f_i = f_s = None
+        if getattr(self, "inclination_flip", False):
+            f_i = torch.remainder(rest, REFLECTION_GROUP_SIZE) == 1
+            rest = torch.div(rest, REFLECTION_GROUP_SIZE, rounding_mode="floor")
+        if getattr(self, "sky_reflection", False):
+            f_s = torch.remainder(rest, REFLECTION_GROUP_SIZE) == 1
+        return k, f_i, f_s
+
     def __call__(self, point_dict, modes, inverse=False):
         psi, phase, sign = self._decode(point_dict)
         out = dict(point_dict)
         modes = torch.as_tensor(modes, device=psi.device)
-        q = _quarter_turns(modes, inverse, psi)
+        # g, I and S commute and I, S are involutions: the inverse of
+        # g^k I^a S^b is g^-k I^a S^b, so the reflections go first either way
+        k, f_i, f_s = self._factors(modes)
+        if f_i is not None:
+            theta = point_dict["theta_jn_prime"]
+            out["theta_jn_prime"] = torch.where(f_i, -theta, theta)
+            psi = torch.where(f_i, _wrap(-psi, np.pi), psi)
+            phase = torch.where(f_i, _wrap(phase + np.pi, _TWO_PI), phase)
+            sign = self._sign(out["theta_jn_prime"], psi.dtype)
+        if f_s is not None:
+            u = point_dict["sky_u"]
+            out["sky_u"] = torch.where(f_s, _wrap(-u, 1.0), u)
+        q = _quarter_turns(k, inverse, psi)
         psi_t = _wrap(psi + q, np.pi)
         delta_t = _wrap((phase - q + sign * psi_t) * _DELTA_PHASE_SCALE, _TWO_PI)
         out["psi_prime"] = _wrap(2.0 * psi_t, _TWO_PI) / np.pi - 1.0
@@ -430,6 +510,10 @@ class PrimeSpacePolarisationPhaseAction:
         ok = (_wrap(psi - self.psi_offset, np.pi) < 0.5 * np.pi) & (
             _wrap(delta - self.delta_offset, _TWO_PI) < np.pi
         )
+        if getattr(self, "inclination_flip", False):
+            ok = ok & (point_dict["theta_jn_prime"] <= 0)
+        if getattr(self, "sky_reflection", False):
+            ok = ok & (_wrap(point_dict["sky_u"], 1.0) < 0.5)
         return ok
 
 
@@ -469,6 +553,8 @@ def network_group_reparameterisations(
     chirp_distance_response="loudest",
     spin_chart="effective",
     fixed_sky=None,
+    log_chirp_distance=False,
+    chirp_mass_probit=None,
 ):
     """``reparameterisations`` dict for :func:`make_network_group_flow_proposal`.
 
@@ -551,6 +637,16 @@ def network_group_reparameterisations(
         ``(ra, dec)`` of a sky that is not sampled, for the detector-centre
         time's delay, as in
         :func:`~nessai_gw.group_mixture.triangular_group_reparameterisations`.
+    log_chirp_distance : bool, optional
+        Carry the chirp distance as its logarithm (the prime name stays
+        ``chirp_distance``): a broad distance posterior is right-skewed in
+        the linear coordinate.  Default ``False``.
+    chirp_mass_probit : float, optional
+        Carry ``chirp_mass`` as the probit of its prior CDF
+        (``chirp-mass-probit``), for a prior ``p(M) ~ M**chirp_mass_probit``
+        on its bounds (bilby's ``UniformInComponentsChirpMass``: ``1``), so
+        a live set still pressed against a prior edge meets no wall.
+        Default ``None`` (the bounded rescaling).
     """
     reps = triangular_group_reparameterisations(
         sampling_parameters,
@@ -579,6 +675,17 @@ def network_group_reparameterisations(
             # psi relative to the sky's prediction (a ResponseFit): after the
             # phase, which reads psi on its inverse, ahead of the sky
             reps["psi"] = {"reparameterisation": "single-angle", "offset": observed_phase}
+    if log_chirp_distance:
+        if reps.get("luminosity_distance", {}).get("reparameterisation") != "chirp-distance":
+            raise ValueError("log_chirp_distance needs the chirp distance.")
+        reps["luminosity_distance"]["log"] = True
+    if chirp_mass_probit is not None and "chirp_mass" in sampling_parameters:
+        if "chirp_mass" in reps:
+            raise ValueError(
+                f"chirp_mass already carries {reps['chirp_mass']}; "
+                "chirp_mass_probit replaces the default rescaling only.")
+        reps["chirp_mass"] = {"reparameterisation": "chirp-mass-probit",
+                              "power": float(chirp_mass_probit)}
     return reps
 
 
@@ -603,6 +710,8 @@ def make_network_group_flow_proposal(
     time_reference_frequency=None,
     time_to_merger=None,
     waveform_phase=None,
+    inclination_flip=False,
+    sky_reflection=False,
 ):
     """``FlowProposal`` subclass for any detector network.
 
@@ -681,6 +790,11 @@ def make_network_group_flow_proposal(
         Must match :func:`network_group_reparameterisations` (the prime names
         do not depend on it; the probe checks the order of the inverse pass
         with it).  Default ``None``.
+    inclination_flip, sky_reflection : bool, optional
+        Fold the two-site reflections as well (see
+        :class:`PrimeSpacePolarisationPhaseAction`): 8 or 16 elements.  Both
+        need ``gaussianise_sky``; ``sky_reflection`` needs a probit
+        ``sky_u`` (no ``circular_sky_u``).  Default ``False``.
     """
     try:
         from nessai.flowmodel.group_mixture import make_group_mixture_flow
@@ -718,7 +832,16 @@ def make_network_group_flow_proposal(
     )
     action = PrimeSpacePolarisationPhaseAction(
         prime_names, psi_offset=psi_offset, delta_offset=delta_offset,
+        inclination_flip=inclination_flip, sky_reflection=sky_reflection,
     )
+    if (inclination_flip or sky_reflection) and not (
+            gaussianise_sky and "sky_u" in prime_names):
+        raise ValueError(
+            "inclination_flip / sky_reflection need gaussianise_sky and the "
+            "sky: SkyOctantProbit maps their fold seams to normals.")
+    if sky_reflection and circular_sky_u:
+        raise ValueError(
+            "sky_reflection folds sky_u to a half circle: no circular_sky_u.")
     physical = PolarisationPhaseGroupAction(psi_offset, delta_offset)
 
     if circular_sky_u and not circular_psi_phase:
@@ -741,6 +864,7 @@ def make_network_group_flow_proposal(
             prime_names,
             u_scale=None if circular_sky_u else 1.0 / action.sky_u_period,
             v_scale=1.0,
+            theta_half=inclination_flip,
         )
     circles = {}
     if circular_psi_phase:
@@ -789,7 +913,8 @@ def make_network_group_flow_proposal(
         min_canon_std=_MIN_CANON_STD,
         **gm_kwargs,
     )
-    logger.info("Network group proposal for %r", geometry)
+    logger.info("Network group proposal for %r (%d elements, factors %s)",
+                geometry, action.group_size, action.mode_factor_sizes)
     return _make_group_proposal_class(
         "NetworkGroupFlowProposal",
         flow_model_cls,
