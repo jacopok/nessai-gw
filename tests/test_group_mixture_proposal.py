@@ -1846,6 +1846,9 @@ def test_make_et_group_flow_proposal_without_phase_time_distance():
     cls = make_et_group_flow_proposal(
         MARGINAL_PARAMETERS, REFERENCE_TIME, polarisation_quarter=True)
     assert cls._FlowModelClass.group_size == 16
-    with pytest.raises(RuntimeError, match="circular_psi_phase"):
-        make_et_group_flow_proposal(MARGINAL_PARAMETERS, REFERENCE_TIME,
-                                    polarisation_quarter=True, circular_psi_phase=True)
+    # psi alone on the circle: its fundamental interval's ends glued by
+    # the quarter turn
+    circular = make_et_group_flow_proposal(
+        MARGINAL_PARAMETERS, REFERENCE_TIME, polarisation_quarter=True, psi_single=True,
+        phase_reflection=True, circular_psi_phase=True)
+    assert circular._FlowModelClass.group_size == 16

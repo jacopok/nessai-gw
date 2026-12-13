@@ -3350,8 +3350,6 @@ def make_triangular_group_flow_proposal(
     # a likelihood marginalised over the phase and the time: neither sampled
     has_phase = "phase" in names
     has_time = _time_parameter(names) in names
-    if not has_phase and circular_psi_phase:
-        raise RuntimeError("circular_psi_phase needs the phase sampled")
     if not has_phase and phase_coordinates != "polarisation-phase":
         raise RuntimeError(f"phase_coordinates={phase_coordinates!r} needs the phase sampled")
     if reference_epoch is not None and not chirp_distance:
@@ -3441,6 +3439,10 @@ def make_triangular_group_flow_proposal(
             )
         if action._sheet_res is not None:
             circles = {n: POLARISATION_PHASE_CIRCLE for n in action._sheet_res}
+        elif not has_phase:
+            # psi alone: the quarter turn psi -> psi + pi/2 glues the ends
+            # of its fundamental interval, as it does psi and delta_phase's
+            circles = {"psi_prime": POLARISATION_PHASE_CIRCLE}
         else:
             circles = {
                 "psi_prime": POLARISATION_PHASE_CIRCLE,
