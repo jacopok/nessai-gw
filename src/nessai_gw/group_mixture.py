@@ -422,8 +422,15 @@ class TriangularDetectorGroupAction:
         azimuth_offset=0.0,
         polarisation_quarter=False,
         polarisation_offset=0.0,
+        phase=True,
     ):
         self.reference_time = float(reference_time)
+        #: Whether the orbital phase is a coordinate. Without it (a
+        #: likelihood marginalised over the phase) the phase sector acts on
+        #: psi alone: ``polarisation_quarter`` is ``psi -> psi + pi/2`` (a
+        #: ``Z2``, psi having period pi), and ``phase_reflection`` is the
+        #: identity (dropped).
+        self.phase = bool(phase)
         #: Shifts the psi-based seam ``in_fundamental_domain`` uses to pick
         #: the canonical ``phase_step`` image; see the class docstring.
         self.polarisation_offset = float(polarisation_offset)
@@ -432,9 +439,12 @@ class TriangularDetectorGroupAction:
         #: sector from a ``Z2`` (``phase -> phase + pi``, its square) to a
         #: ``Z4`` and doubles the group to 32.  Implies ``phase_reflection``.
         self.polarisation_quarter = bool(polarisation_quarter)
-        self.phase_reflection = (
+        self.phase_reflection = self.phase and (
             bool(phase_reflection) or self.polarisation_quarter
         )
+        #: elements of the phase sector's quarter turn: 4 with the phase,
+        #: 2 on psi alone
+        self._quarter_steps = 4 if self.phase else 2
         #: In-plane rotation (rad) of the detector frame about the plane
         #: normal; moves the Z4 fundamental-domain seams off the sky peak.
         self.azimuth_offset = float(azimuth_offset)
@@ -442,7 +452,7 @@ class TriangularDetectorGroupAction:
         #: polarisation/phase quarter turn, 16 with ``phase -> phase + pi``,
         #: else 8.
         self.group_size = (
-            2 * TRIANGULAR_DETECTOR_GROUP_SIZE_PHASE
+            TRIANGULAR_DETECTOR_GROUP_SIZE * self._quarter_steps
             if self.polarisation_quarter
             else TRIANGULAR_DETECTOR_GROUP_SIZE_PHASE
             if self.phase_reflection
@@ -558,7 +568,7 @@ class TriangularDetectorGroupAction:
         )
         step = torch.div(modes, 8, rounding_mode="floor")
         if self.polarisation_quarter:
-            return k, reflected, torch.remainder(step, 4)
+            return k, reflected, torch.remainder(step, self._quarter_steps)
         return k, reflected, step == 1
 
     def _invert_modes(self, modes: torch.Tensor) -> torch.Tensor:
@@ -567,7 +577,7 @@ class TriangularDetectorGroupAction:
         refl = torch.remainder(torch.div(modes, 4, rounding_mode="floor"), 2)
         pf = torch.div(modes, 8, rounding_mode="floor")
         if self.polarisation_quarter:
-            pf = torch.remainder(-pf, 4)
+            pf = torch.remainder(-pf, self._quarter_steps)
         return pf * 8 + refl * 4 + torch.remainder(-k, 4)
 
     # Public aliases of the mode helpers, for callers (e.g.
@@ -603,7 +613,7 @@ class TriangularDetectorGroupAction:
         acceptance factor where the factors are independent.
         """
         if self.polarisation_quarter:
-            return [8, 4]
+            return [8, self._quarter_steps]
         if self.phase_reflection:
             return [8, 2]
         return [8]
@@ -614,7 +624,7 @@ class TriangularDetectorGroupAction:
         sin_dec = point_dict["sin_dec"]
         psi = point_dict["psi"]
         cos_theta_jn = point_dict["cos_theta_jn"]
-        phase = point_dict["phase"]
+        phase = point_dict["phase"] if self.phase else None
 
         dec = torch.asin(torch.clamp(sin_dec, -1.0, 1.0))
 
@@ -641,10 +651,14 @@ class TriangularDetectorGroupAction:
         if self.polarisation_quarter:
             # (2, 2)-mode polarisation/phase quarter turn:
             # psi -> psi + step*pi/2, phase -> phase - step*pi/2 (step in 0..3;
-            # step == 2 is the phase -> phase + pi flip).
+            # step == 2 is the phase -> phase + pi flip). Without the phase,
+            # psi -> psi + step*pi/2, step in 0..1.
             shift = 0.5 * np.pi * phase_step.to(ra.dtype)
             psi_t = torch.remainder(psi_t + shift, np.pi)
-            phase_t = torch.remainder(phase - shift, _TWO_PI)
+            phase_t = (torch.remainder(phase - shift, _TWO_PI) if self.phase
+                       else None)
+        elif not self.phase:
+            phase_t = None
         else:
             # Extra (2, 2)-mode reflection: phase -> phase + pi (16-element group).
             phase_t = torch.where(
@@ -656,8 +670,9 @@ class TriangularDetectorGroupAction:
             "sin_dec": torch.sin(dec_t),
             "cos_theta_jn": cos_theta_jn,
             "psi": psi_t,
-            "phase": phase_t,
         }
+        if self.phase:
+            out["phase"] = phase_t
 
         # Physical-space path only: the sky degeneracy fixes the detector-frame
         # arrival time, not the geocentric one, so carry geocent_time along by
@@ -787,8 +802,12 @@ class PrimeSpaceTriangularGroupAction:
     """
 
     def __init__(self, action, prime_names, ellipse=None, ellipse_scale=1.0,
-                 ellipse_coordinate="angle", sheet=None):
+                 ellipse_coordinate="angle", sheet=None, time=True):
         self._action = action
+        # Without the phase (``action.phase`` False) or the time (``time``
+        # False; a likelihood marginalised over them) there is no
+        # delta_phase / t_det coordinate to carry.
+        self._time = bool(time)
         # ``sheet-residual``: psi and phase are carried relative to the
         # SheetPhase prediction at the sky position.
         self._sheet = sheet
@@ -985,11 +1004,14 @@ class PrimeSpaceTriangularGroupAction:
         if not self._joint:
             if "psi" not in self._pair and not self._psi_single:
                 missing.append("psi (psi_x/_y or psi_prime)")
-            if self._delta_phase is None:
+            if self._delta_phase is None and self._action.phase:
                 missing.append("delta_phase")
+        if not self._action.phase and (self._joint or self._delta_phase is not None):
+            raise RuntimeError("a phase coordinate in the prime space of a group "
+                               "action without the phase")
         if self._theta_jn is None:
             missing.append("theta_jn")
-        if self._t_det is None:
+        if self._t_det is None and self._time:
             missing.append("t_det")
         if missing:
             raise RuntimeError(
@@ -1096,7 +1118,9 @@ class PrimeSpaceTriangularGroupAction:
         # ``phase`` itself is group-invariant, so recover the invariant piece and
         # let :meth:`_encode` rebuild delta_phase from the group-transformed psi
         # and cos(theta_jn) sign.
-        if not self._joint:
+        if not self._action.phase:
+            phase = torch.zeros_like(ra)
+        elif not self._joint:
             delta_phase = torch.remainder(
                 (point_dict[self._delta_phase] + 1.0)
                 * np.pi
@@ -1114,8 +1138,9 @@ class PrimeSpaceTriangularGroupAction:
             "sin_dec": sin_dec,
             "cos_theta_jn": cos_theta_jn,
             "psi": psi,
-            "phase": phase,
         }
+        if self._action.phase:
+            acted["phase"] = phase
         aux = {
             "r_psi": r_psi,
             "phase_inv": phase,
@@ -1218,6 +1243,9 @@ class PrimeSpaceTriangularGroupAction:
                     "phase": (out[self._sheet_res[1]] + 1.0) * np.pi,
                 }
                 domain.append(self._action.in_fundamental_domain(acted))
+            return {n: out[n] for n in self._prime_names}
+
+        if not self._action.phase:
             return {n: out[n] for n in self._prime_names}
 
         # delta_phase = phase_invariant + sign(cos theta_jn)_out * psi_out.
@@ -3312,15 +3340,20 @@ def make_triangular_group_flow_proposal(
             "sheet_phase only with it"
         )
     names = list(sampling_parameters)
-    missing = sorted(
-        {"ra", "dec", "theta_jn", "psi", "phase", _time_parameter(names)} - set(names)
-    )
+    missing = sorted({"ra", "dec", "theta_jn", "psi"} - set(names))
     if missing:
         raise RuntimeError(
             f"The sampling space is missing {missing}, which the triangular-detector "
             "group action needs; this proposal only applies to a single-site "
             "triangular-detector run with the standard extrinsic parameters."
         )
+    # a likelihood marginalised over the phase and the time: neither sampled
+    has_phase = "phase" in names
+    has_time = _time_parameter(names) in names
+    if not has_phase and circular_psi_phase:
+        raise RuntimeError("circular_psi_phase needs the phase sampled")
+    if not has_phase and phase_coordinates != "polarisation-phase":
+        raise RuntimeError(f"phase_coordinates={phase_coordinates!r} needs the phase sampled")
     if reference_epoch is not None and not chirp_distance:
         raise RuntimeError(
             "reference_epoch needs chirp_distance (the epoch "
@@ -3336,6 +3369,7 @@ def make_triangular_group_flow_proposal(
             azimuth_offset=azimuth_offset,
             polarisation_quarter=polarisation_quarter,
             polarisation_offset=polarisation_offset,
+            phase=has_phase,
         )
 
     prime_names = _prime_parameter_names(
@@ -3368,7 +3402,7 @@ def make_triangular_group_flow_proposal(
         base_action, prime_names, ellipse=polarisation_ellipse,
         ellipse_scale=polarisation_ellipse_scale,
         ellipse_coordinate=polarisation_ellipse_coordinate,
-        sheet=sheet_phase,
+        sheet=sheet_phase, time=has_time,
     )
     gm_kwargs = {}
     import inspect as _inspect
@@ -3526,6 +3560,7 @@ class ETTriangleGroupAction(TriangularDetectorGroupAction):
         azimuth_offset=0.0,
         polarisation_quarter=False,
         polarisation_offset=0.0,
+        phase=True,
     ):
         super().__init__(
             reference_time,
@@ -3537,6 +3572,7 @@ class ETTriangleGroupAction(TriangularDetectorGroupAction):
             azimuth_offset=azimuth_offset,
             polarisation_quarter=polarisation_quarter,
             polarisation_offset=polarisation_offset,
+            phase=phase,
         )
 
 

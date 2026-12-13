@@ -1751,3 +1751,101 @@ def test_reference_epoch_hours_bounds():
         lambda g: np.zeros(len(g))) is False
     with pytest.raises(ValueError):
         ReferenceEpoch(0.3, 4.0, hours=5.0)
+
+
+# -- a likelihood marginalised over the phase and the time ------------------
+
+MARGINAL_PRIME_NAMES = ["sky_u", "sky_v", "psi_prime", "theta_jn_prime"]
+MARGINAL_PARAMETERS = [p for p in BNS_PARAMETERS
+                       if p not in ("phase", "geocent_time", "luminosity_distance")]
+
+
+def _marginal_prime_points(prime_points):
+    psi = (prime_points["psi_x"].numpy(), prime_points["psi_y"].numpy())
+    angle = np.remainder(np.arctan2(psi[1], psi[0]), 2 * np.pi)  # 2 psi
+    return {
+        "sky_u": prime_points["sky_u"],
+        "sky_v": prime_points["sky_v"],
+        "psi_prime": torch.as_tensor(angle / np.pi - 1.0),
+        "theta_jn_prime": prime_points["theta_jn_prime"],
+    }
+
+
+def _phase_free_action():
+    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME, polarisation_quarter=True,
+                                 polarisation_offset=0.3, phase=False)
+    return PrimeSpaceTriangularGroupAction(base, MARGINAL_PRIME_NAMES, time=False)
+
+
+def test_phase_free_group_is_sixteen_elements():
+    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME, polarisation_quarter=True,
+                                 phase=False)
+    assert base.group_size == 16
+    assert base.mode_factor_sizes == [8, 2]
+    assert not base.phase_reflection
+    # every element is its inverse's inverse, and step 1 is its own inverse
+    modes = torch.arange(16)
+    assert torch.equal(base.invert_modes(base.invert_modes(modes)), modes)
+    assert torch.equal(base.invert_modes(torch.tensor([8])), torch.tensor([8]))
+    # without the quarter turn the phase sector is gone
+    assert ETTriangleGroupAction(reference_time=REFERENCE_TIME, phase_reflection=True,
+                                 phase=False).group_size == 8
+
+
+def test_phase_free_prime_action_round_trip(prime_points):
+    a = _phase_free_action()
+    points = _marginal_prime_points(prime_points)
+    n = points["sky_u"].shape[0]
+    for g in range(16):
+        modes = torch.full((n,), g)
+        back = a(a(points, modes), modes, inverse=True)
+        assert set(back) == set(MARGINAL_PRIME_NAMES)
+        for c in MARGINAL_PRIME_NAMES:
+            d = torch.as_tensor(back[c]) - points[c]
+            if c in ("psi_prime", "sky_u"):  # circular coordinates
+                period = 2.0 if c == "psi_prime" else 1.0
+                d = torch.remainder(d + period / 2, period) - period / 2
+            assert d.abs().max() < 1e-6, (g, c)
+
+
+def test_phase_free_fundamental_domain_partitions_orbit(prime_points):
+    a = _phase_free_action()
+    points = _marginal_prime_points(prime_points)
+    n = points["sky_u"].shape[0]
+    counts = torch.zeros(n)
+    for g in range(16):
+        img = a(points, torch.full((n,), g), inverse=True)
+        counts += a.in_fundamental_domain(img).float()
+    assert torch.all(counts == 1)
+
+
+def test_phase_free_quarter_turn_is_psi_plus_half_pi(prime_points):
+    a = _phase_free_action()
+    points = _marginal_prime_points(prime_points)
+    n = points["sky_u"].shape[0]
+    m8 = a(points, torch.full((n,), 8))  # step 1, no sky element
+    # psi -> psi + pi/2: psi_prime = 2 psi / pi - 1 moves by 1 (mod 2)
+    d = torch.remainder(m8["psi_prime"] - points["psi_prime"] - 1.0 + 1.0, 2.0) - 1.0
+    assert d.abs().max() < 1e-6
+    for c in ("sky_u", "sky_v", "theta_jn_prime"):
+        assert torch.allclose(m8[c], points[c], atol=1e-9)
+
+
+def test_phase_free_action_rejects_a_phase_coordinate():
+    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME, polarisation_quarter=True,
+                                 phase=False)
+    with pytest.raises(RuntimeError):
+        PrimeSpaceTriangularGroupAction(base, MARGINAL_PRIME_NAMES + ["delta_phase"],
+                                        time=False)
+    with pytest.raises(RuntimeError, match="t_det"):
+        PrimeSpaceTriangularGroupAction(base, MARGINAL_PRIME_NAMES)
+
+
+@requires_group_mixture
+def test_make_et_group_flow_proposal_without_phase_time_distance():
+    cls = make_et_group_flow_proposal(
+        MARGINAL_PARAMETERS, REFERENCE_TIME, polarisation_quarter=True)
+    assert cls._FlowModelClass.group_size == 16
+    with pytest.raises(RuntimeError, match="circular_psi_phase"):
+        make_et_group_flow_proposal(MARGINAL_PARAMETERS, REFERENCE_TIME,
+                                    polarisation_quarter=True, circular_psi_phase=True)
