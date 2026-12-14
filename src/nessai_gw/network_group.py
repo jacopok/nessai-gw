@@ -426,10 +426,9 @@ class PrimeSpacePolarisationPhaseAction:
     def in_fundamental_domain(self, point_dict):
         psi, phase, sign = self._decode(point_dict)
         delta = phase + sign * psi
-        ok = (_wrap(psi - self.psi_offset, np.pi) < 0.5 * np.pi) & (
+        return (_wrap(psi - self.psi_offset, np.pi) < 0.5 * np.pi) & (
             _wrap(delta - self.delta_offset, _TWO_PI) < np.pi
         )
-        return ok
 
 
 # ---------------------------------------------------------------------------

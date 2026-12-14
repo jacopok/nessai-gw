@@ -616,8 +616,6 @@ class ObservedPhase:
         c = np.cos(x["theta_jn"])
         s = np.where(c >= 0, 1.0, -1.0)
         w = _complex_response(self.tensors, x["ra"], x["dec"], self.gmst)
-        self.site_phase = np.zeros_like(self.site_phase)
-        self.branch = 0.0
         base = x["phase"] + s * x["psi"]
         n_sites = len(self.site_phase)
         grid = (np.linspace(0, 2 * np.pi, n_site_phase, endpoint=False)

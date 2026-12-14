@@ -295,9 +295,10 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
         self._chirp_mass, self._mass_ratio = chirp_mass, mass_ratio
         self._spins = check_spin_names(spins)
         self._tides = None if tides is None else tuple(tides)
-        for key, names in (("tides", self._tides),):
-            if names is not None and len(names) != 2:
-                raise ValueError(f"`{key}` must name two parameters; got {names}")
+        if self._tides is not None and len(self._tides) != 2:
+            raise ValueError(
+                f"`tides` must name two parameters; got {self._tides}"
+            )
         #: frequency (Hz) the phase is measured at; None: the merger
         self.reference_frequency = None
         self._offset = None

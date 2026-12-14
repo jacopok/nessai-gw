@@ -301,13 +301,13 @@ class PolarisationEllipseReparameterisation(Reparameterisation):
             b = float(np.mean(xs * np.abs(c))) / ss if ss > 1e-12 else 0.0
             self.ellipse.set_lock_slope(b)
             logger.info(f"polarisation-ellipse lock slope {self.ellipse.lock_slope:.3f}")
+        if not self.adaptive_width:
+            return
         centre = self.ellipse.lock_centre(cos_iota)
         if self.coordinate == "cos":
             resid = np.cos(theta[finite]) - centre
         else:
             resid = theta[finite] - np.arccos(np.clip(centre, -1.0, 1.0))
-        if not self.adaptive_width:
-            return
         if np.std(a) < 1e-6 or (
             np.corrcoef(a, np.abs(resid))[0, 1] < self.width_min_corr
         ):
