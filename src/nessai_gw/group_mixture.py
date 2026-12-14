@@ -1290,12 +1290,10 @@ class PrimeSpaceTriangularGroupAction:
         )
         return self._encode(point_dict, mapped, aux)
 
-    def preimages(self, point_dict, k):
-        """``self`` on the ``B`` points of ``point_dict`` tiled ``k`` times,
-        row ``j * B + i`` the point ``i`` under the inverse of element ``j``
-        (the group mixture's pre-images, ``k`` its group size), with each
-        point decoded once rather than ``k`` times: the decoding does not
-        depend on the element."""
+    def _tiled_preimages(self, point_dict, k):
+        """The inputs of :meth:`_encode` for :meth:`preimages`: ``(tiled,
+        mapped, aux, b, device)``, with ``point_dict`` decoded once and its
+        ``b`` rows tiled ``k`` times."""
         acted, aux = self._decode(point_dict)
         b = next(iter(point_dict.values())).shape[0]
 
@@ -1311,6 +1309,15 @@ class PrimeSpaceTriangularGroupAction:
         modes = torch.arange(k, device=device).repeat_interleave(b)
         mapped = self._action(acted, modes, inverse=True)
         aux["reflected"], aux["phase_step"] = self._mode_masks(modes, True)
+        return tiled, mapped, aux, b, device
+
+    def preimages(self, point_dict, k):
+        """``self`` on the ``B`` points of ``point_dict`` tiled ``k`` times,
+        row ``j * B + i`` the point ``i`` under the inverse of element ``j``
+        (the group mixture's pre-images, ``k`` its group size), with each
+        point decoded once rather than ``k`` times: the decoding does not
+        depend on the element."""
+        tiled, mapped, aux, _, _ = self._tiled_preimages(point_dict, k)
         return self._encode(tiled, mapped, aux)
 
     def preimages_with_domain(self, point_dict, k):
@@ -1318,21 +1325,7 @@ class PrimeSpaceTriangularGroupAction:
         the fundamental domain (:meth:`in_fundamental_domain` of the row),
         from the encoding's own terms; the mask is ``None`` off the
         sheet-residual path."""
-        acted, aux = self._decode(point_dict)
-        b = next(iter(point_dict.values())).shape[0]
-
-        def tile(t):
-            if not torch.is_tensor(t) or t.dim() == 0 or t.shape[0] != b:
-                return t
-            return t.repeat(k, *([1] * (t.dim() - 1)))
-
-        acted = {n: tile(t) for n, t in acted.items()}
-        aux = {n: tile(t) for n, t in aux.items()}
-        tiled = {n: tile(t) for n, t in point_dict.items()}
-        device = next(iter(point_dict.values())).device
-        modes = torch.arange(k, device=device).repeat_interleave(b)
-        mapped = self._action(acted, modes, inverse=True)
-        aux["reflected"], aux["phase_step"] = self._mode_masks(modes, True)
+        tiled, mapped, aux, b, device = self._tiled_preimages(point_dict, k)
         if self._sheet_res is None or self._arg_ab is not None:
             return self._encode(tiled, mapped, aux), None
         n = k * b
@@ -1410,7 +1403,6 @@ class PrimeSpaceTriangularGroupAction:
             # the flow coordinate ``delta_phase = phase + sign_ct * psi``
             # instead (see the module docstring); the base predicate reads
             # ``phase`` only for this clause.
-            acted = dict(acted)
             acted["phase"] = acted["phase"] + aux["sign_ct"] * acted["psi"]
         return self._action.in_fundamental_domain(acted)
 
@@ -2248,28 +2240,27 @@ def triangular_group_reparameterisations(
                 # nessai threads through verbatim (keyed by "phase", some
                 # nessai versions would append "phase" a second time).
                 continue
-            else:
-                # delta_phase = phase + sign(cos theta_jn) * psi
-                # (polarisation-phase): makes the likelihood-constrained
-                # polarisation/phase combination an explicit flow axis.  ``psi``
-                # (angle-pi) and ``theta_jn`` (angle-sine) are prerequisites.
-                reps[name] = {"reparameterisation": "polarisation-phase"}
-                if waveform_phase is not None:
-                    reps[name]["waveform_phase"] = waveform_phase
-                    reps[name]["frequency_range"] = [
-                        float(f) for f in time_frequency_range
+            # delta_phase = phase + sign(cos theta_jn) * psi
+            # (polarisation-phase): makes the likelihood-constrained
+            # polarisation/phase combination a flow axis.  ``psi`` (angle-pi)
+            # and ``theta_jn`` (angle-sine) are prerequisites.
+            reps[name] = {"reparameterisation": "polarisation-phase"}
+            if waveform_phase is not None:
+                reps[name]["waveform_phase"] = waveform_phase
+                reps[name]["frequency_range"] = [
+                    float(f) for f in time_frequency_range
+                ]
+                reps[name]["spins"] = _spin_names(sampling_parameters)
+                reps[name]["tides"] = (
+                    ["lambda_1", "lambda_2"]
+                    if {"lambda_1", "lambda_2"} <= set(sampling_parameters)
+                    else None
+                )
+                if doppler_chirp_mass:
+                    reps[name]["doppler_vector"] = [
+                        float(v)
+                        for v in np.asarray(doppler_vector, dtype=float)
                     ]
-                    reps[name]["spins"] = _spin_names(sampling_parameters)
-                    reps[name]["tides"] = (
-                        ["lambda_1", "lambda_2"]
-                        if {"lambda_1", "lambda_2"} <= set(sampling_parameters)
-                        else None
-                    )
-                    if doppler_chirp_mass:
-                        reps[name]["doppler_vector"] = [
-                            float(v)
-                            for v in np.asarray(doppler_vector, dtype=float)
-                        ]
 
     if phase_coordinates == "arg-alpha-beta" and "phase" in sampling_parameters:
         reps["arg-alpha-beta"] = {"parameters": ["psi", "phase"]}
@@ -2703,14 +2694,13 @@ class ReferenceEpoch:
                 "%.3f at merger)", best_hours, self.hours, best, current,
                 float(s[0]),
             )
+            self.hours = best_hours
         else:
             logger.debug(
                 "Reference epoch kept at %.2f h before merger: log "
                 "chirp-distance spread %.3f (best %.3f at %.2f h, %.3f at "
                 "merger)", self.hours, current, best, best_hours, float(s[0]),
             )
-        if moved:
-            self.hours = best_hours
         return moved
 
 
