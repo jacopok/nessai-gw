@@ -29,10 +29,11 @@ to :math:`\\pi`, which flips the odd-:math:`m` modes: such a rotation is
 continuous in the parameters only for a source whose own phase is (as
 mlgw_bns', whose surrogate phase is unwrapped).
 
-Use with :class:`~nessai_gw.reparameterisations.time.TimeReparameterisation`'s
-``pn_reference_frequency`` (``time_pn_reference_frequency`` of the group
-proposals): the sampled time is then exact at :math:`f_0`, and only the
-step to the adaptive frequency is post-Newtonian.
+Use with the ``pn_reference_frequency`` of
+:class:`~nessai_gw.reparameterisations.time.DetectorCenterTimeReparameterisation`
+(``time_pn_reference_frequency`` of the group proposals): the sampled time is
+then exact at :math:`f_0`, and only the step to the adaptive frequency is
+post-Newtonian.
 
 Pure numpy; :func:`time_referenced_source_model` wraps a bilby source model,
 and :func:`lal_h22_model` evaluates the 22 mode of a LALSuite approximant
@@ -164,7 +165,7 @@ def pn_time_scale(mass_1, mass_2, chi_1=0.0, chi_2=0.0, reference_frequency=100.
 
 
 def _aligned_spins(parameters):
-    """(chi_1, chi_2): the aligned spins, or the components along L"""
+    """(chi_1, chi_2): the aligned spins, or the components along L."""
     out = []
     for i in (1, 2):
         if f"chi{i}z" in parameters:  # bilby_xG's mlgw_bns arguments

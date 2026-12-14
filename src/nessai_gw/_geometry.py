@@ -28,7 +28,7 @@ def gmst_hours_before(gmst: float, hours: float) -> float:
 
 
 def greenwich_mean_sidereal_time(gps_time: float) -> float:
-    """GMST in radians at ``gps_time`` (via bilby if it is available)."""
+    """GMST in radians at ``gps_time`` (via bilby_cython if available)."""
     try:
         from bilby_cython.time import greenwich_mean_sidereal_time as _gmst
 

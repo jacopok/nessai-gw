@@ -1,4 +1,4 @@
-"""Timing reparameterisations for single-site triangular detectors."""
+"""The arrival time at a detector (or network barycentre) as a coordinate."""
 
 import importlib
 import inspect
@@ -59,13 +59,13 @@ def pn_time_to_merger(chirp_mass, mass_ratio, chi_1, chi_2, frequency):
 
 
 class DetectorCenterTimeReparameterisation(Reparameterisation):
-    """Reparameterise ``geocent_time`` to the arrival time at the detector centre.
+    """Reparameterise ``geocent_time`` to the arrival time at the detector
+    centre.
 
-    For a single triangular detector (motivating case: one Einstein Telescope
-    site) the frozen-limit extrinsic degeneracy fixes the arrival time at the
-    detector centre, ``t_det``, not bilby's geocentric ``geocent_time``.  With
-    ``n`` the unit vector towards the source and ``r_det`` the detector
-    ``vertex``,
+    For a single triangular detector (e.g. one Einstein Telescope site) the
+    frozen-limit extrinsic degeneracy fixes the arrival time at the detector
+    centre, ``t_det``, not bilby's geocentric ``geocent_time``.  With ``n``
+    the unit vector towards the source and ``r_det`` the detector ``vertex``,
 
         t_det = geocent_time + delay(n),   delay(n) = -(n . r_det) / c
 
@@ -76,17 +76,17 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
         t_det_prime = (geocent_time + delay(ra, dec) - reference_time) / scale
 
     Because ``t_det`` is invariant under the triangular-detector group,
-    :class:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction` passes this
-    prime coordinate through unchanged -- the group need not act on time at all.
-    See Tissino et al. 2026, arXiv:2606.04918
-    (https://arxiv.org/abs/2606.04918).
+    :class:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction` passes
+    this prime coordinate through unchanged.  See Tissino et al. 2026,
+    arXiv:2606.04918.  For a network, ``vertex`` is the SNR-weighted
+    barycentre (:mod:`nessai_gw.network_group`).
 
     ``ra`` and ``dec`` are held fixed by this map (the group action is what
-    transforms them), so ``d t_det / d geocent_time = 1`` and the Jacobian is the
-    constant ``|d t_det_prime / d geocent_time| = 1 / scale`` -- exactly the
-    ``scaleandshift`` entry this replaces.
+    transforms them), so ``d t_det / d geocent_time = 1`` and the Jacobian is
+    the constant ``|d t_det_prime / d geocent_time| = 1 / scale``.
 
-    Requires ``ra`` and ``dec`` on both the forward and the inverse pass.
+    Requires ``ra`` and ``dec`` (unless ``fixed_sky`` is given) on both the
+    forward and the inverse pass.
 
     **Time at a reference frequency.**  The merger time is degenerate with
     the chirp mass, mass ratio and spins: a change in those moves the merger
@@ -106,9 +106,9 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
     is the time at the detector's own position when the signal it receives
     passes ``f``, and it is invariant under the triangular group, like
     ``t_det``, as long as the chirp mass is sampled with the same
-    ``doppler_vector``.  (The paper's form, barycentric masses and a fixed
-    barycentric reference point, reaches the same minimum variance only by
-    moving the point ~(5/3) v tau against the Earth's velocity.)
+    ``doppler_vector``.  (The paper's form, with barycentric masses and a
+    fixed barycentric reference point, reaches the same minimum variance only
+    with the point moved ~(5/3) v tau against the Earth's velocity.)
 
     **The waveform's own time.**  2PN leaves out the higher orders and the
     tides, and the merger the time refers to is itself shifted by the tides
@@ -130,9 +130,10 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
     the coordinate is exact at ``f0`` and only the step from ``f0`` to ``f``
     is post-Newtonian.  The adaptive frequency is chosen with it (``f0`` is
     always among the candidates); a ``time_to_merger`` must then give the time
-    from ``f0`` too.  Downward steps are accurate (the tides and the higher
-    orders grow with the frequency), so ``f0`` is best placed at the lower
-    edge of the late live sets' optimum, ~140 Hz for BNS in ET.
+    from ``f0`` too.  Steps down in frequency are the accurate ones (the tides
+    and the higher orders grow with the frequency), so ``f0`` is best placed
+    at the low end of the frequencies the adaptive search settles on late in
+    a run (~140 Hz for a BNS in ET).
 
     ``reference_frequency="adaptive"`` chooses ``f`` before every training
     (:meth:`update`, on the training points) as the frequency that minimises
@@ -175,8 +176,8 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
         Gravitational-wave frequency (Hz) of the 22 mode at which the time is
         measured; ``None`` (default) for the merger time.
     frequency_range : tuple of float, optional
-        Search range (Hz) for ``reference_frequency="adaptive"``; also its
-        first value before any update is the geometric mean of the range.
+        Search range (Hz) for ``reference_frequency="adaptive"``, whose value
+        before the first update is the range's geometric mean.
     doppler_vector : array_like, optional
         :math:`\\mathbf{v}_\\oplus / c` in the axes of ``(ra, dec)``, as for
         ``doppler-chirp-mass``; ``None`` for no orbital motion.
@@ -364,8 +365,8 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
 
     @property
     def _fixed(self):
-        """The fixed sky, or None; None for a reparameterisation pickled
-        before ``fixed_sky`` existed (a resumed run's)."""
+        """The fixed sky, or None (also for a checkpoint without
+        ``_fixed_sky``)."""
         return getattr(self, "_fixed_sky", None)
 
     def _sky(self, x):
@@ -577,7 +578,7 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
         return state
 
     def __setstate__(self, state):
-        # checkpoints pickled before the reference frequency existed
+        # defaults for the attributes an older checkpoint lacks
         for key, value in (
             ("reference_frequency", None), ("adaptive", False),
             ("frequency_range", (8.0, 300.0)), ("doppler_vector", None),
@@ -593,10 +594,9 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
 
     def reparameterise(self, x, x_prime, log_j, **kwargs):
         # Subtract the GPS epoch *before* adding the delay: at ~1e9 s a float64
-        # only resolves ~0.24 us, so ``geocent_time + delay`` would round
-        # ``t_det`` onto that grid -- a comb of only ~20 teeth across the
-        # timing posterior of an SNR ~ 700 signal.  (With ``geocent_time``
-        # the inverse pass still rounds it so; the offset does not.)
+        # only resolves ~0.24 us, onto which ``geocent_time + delay`` would
+        # round ``t_det`` (see "The time as an offset" in the class
+        # docstring; with ``geocent_time`` the inverse pass still rounds).
         t_det = self._relative_time(x) + self._delay(x)
         x_prime[self.prime_parameters[0]] = (t_det - self._shift(x)) / self.scale
         return x, x_prime, log_j + self._log_j

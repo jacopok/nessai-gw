@@ -1,9 +1,9 @@
 """Group-mixture proposal for a network of separated detectors.
 
 :mod:`nessai_gw.group_mixture` is built around a single triangular site, whose
-32-element group mixes a sky ``Z4 x Z2`` (the triangle's rotation / plane
-reflection) with a polarisation/phase ``Z4``.  Only the latter survives for a
-general network: the quarter turn
+group (up to 32 elements) mixes a sky ``Z4 x Z2`` (the triangle's rotation /
+plane reflection) with a polarisation/phase ``Z4``.  Only the latter survives
+for a general network: the quarter turn
 
     g : psi -> psi + pi/2,   phase -> phase - pi/2
 
@@ -14,8 +14,9 @@ Its square ``g^2 : phase -> phase + pi`` is the familiar ``(2, 2)``
 reflection.  Higher modes break it weakly, which the mixture absorbs in its
 per-element weights (and importance sampling corrects exactly), just as on the
 triangular path.  This module provides that 4-element group
-(:class:`PolarisationPhaseGroupAction`, :class:`PrimeSpacePolarisationPhaseAction`)
-together with the two frame choices a separated network wants:
+(:class:`PolarisationPhaseGroupAction`,
+:class:`PrimeSpacePolarisationPhaseAction`) together with the coordinates a
+separated network wants:
 
 * **time at the SNR-weighted barycentre.**  ``t_bar = geocent_time +
   delay(n; r_bar)`` with ``r_bar = sum_i w_i r_i``, ``w_i ~ rho_i**2``.
@@ -52,12 +53,10 @@ Co-located interferometers (the three of a triangular ET) are merged into one
 single site there is no baseline and the sky falls back to the equatorial
 equal-area frame; use :mod:`nessai_gw.group_mixture` for a lone triangle.
 
-Measured on the ET 2L (Sardinia + Lusatia) injections ``ET_2L_MisA_v70-v108``
-(``xg_inference.nongaussianity.twoL_frames``): relative to the physical frame,
-detector time lowers the peak ``KL(p || Gaussian)`` of the constrained prior by
-~3.4 nats (median), the baseline sky by another ~1.4, while the ``Angle`` /
-``AnglePair`` Cartesian lifts *raise* it by 1-2 nats at low SNR and 8-12 nats
-at SNR ~ 700.
+The barycentre time and the baseline sky each bring the posterior markedly
+closer to a Gaussian than the physical frame does, while ``Angle`` /
+``AnglePair`` Cartesian lifts of the angles take it further away (more so at
+high SNR), so ``psi`` and ``delta_phase`` are single coordinates.
 """
 
 from __future__ import annotations
@@ -351,13 +350,13 @@ class PolarisationPhaseGroupAction:
 
 
 class PrimeSpacePolarisationPhaseAction:
-    """:class:`PolarisationPhaseGroupAction` on the nessai-gw prime coordinates.
+    """:class:`PolarisationPhaseGroupAction` on the prime coordinates.
 
     Acts on ``psi_prime = (2 psi mod 2 pi) / pi - 1``
     (:class:`~nessai_gw.reparameterisations.phase.SingleAngleReparameterisation`)
-    and ``delta_phase = (delta mod 2 pi) / pi - 1``
-    (``polarisation-phase``), reading ``sign(cos theta_jn) = -sign(u)`` from the
-    fixed-bounds ``angle-sine`` coordinate ``u = theta_jn_prime``.  Every other
+    and ``delta_phase = (delta mod 2 pi) / pi - 1`` (``polarisation-phase``),
+    reading ``sign(cos theta_jn) = -sign(u)`` from the fixed-bounds
+    ``angle-sine`` coordinate ``u = theta_jn_prime``.  Every other
     prime coordinate -- sky, barycentre time, distance, masses -- passes
     through untouched, so the map is a piecewise translation of two
     coordinates with unit Jacobian.
@@ -482,8 +481,9 @@ def network_group_reparameterisations(
     ``mass_ratio`` and, by default, the ``chirp-distance`` at the
     loudest detector (``geometry.reference_detector``) for
     ``luminosity_distance`` and the joint ``effective-spin``
-    ``(chi_eff_prime, chi_diff_prime)`` for aligned ``chi_1``, ``chi_2``.  ``psi`` and the sky are added by the proposal
-    (single-angle ``psi_prime``; baseline-frame
+    ``(chi_eff_prime, chi_diff_prime)`` for aligned ``chi_1``, ``chi_2``.
+    ``psi`` and the sky are added by the proposal (single-angle
+    ``psi_prime``; baseline-frame
     :class:`~nessai_gw.reparameterisations.sky.EqualAreaSky`).
 
     Parameters
@@ -685,10 +685,10 @@ def make_network_group_flow_proposal(
         polynomial in ``mass_ratio_prime`` about the ``q = 1`` edge (see
         :func:`~nessai_gw.group_mixture.curvature_shear_kwargs`).  Default
         ``False``.
-    time_reference_frequency : optional
+    time_reference_frequency, time_to_merger, waveform_phase : optional
         Must match :func:`network_group_reparameterisations` (the prime names
-        do not depend on it; the probe checks the order of the inverse pass
-        with it).  Default ``None``.
+        do not depend on them; the probe checks the order of the inverse pass
+        with them).  Default ``None``.
     """
     try:
         from nessai.flowmodel.group_mixture import make_group_mixture_flow

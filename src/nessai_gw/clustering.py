@@ -1,8 +1,8 @@
 """The ET-Delta triangle's plateau/clump split, plugged into nessai's
 clustered group-mixture flow.
 
-:func:`make_diagonal_split_cluster_flow` is a ``flow_model_factory`` callable for
-:func:`nessai_gw.group_mixture.make_et_group_flow_proposal` (with
+:func:`make_diagonal_split_cluster_flow` is a ``flow_model_factory`` callable
+for :func:`nessai_gw.group_mixture.make_et_group_flow_proposal` (with
 ``n_clusters_max=2``), e.g.::
 
     make_et_group_flow_proposal(
@@ -26,28 +26,21 @@ broad inclination, ``|cos theta_jn| > |cos theta|``).  The ideal triangle's
 likelihood is invariant under the exchange ``|cos theta| <-> |cos theta_jn|``
 (with a shift of the azimuth and phase), which maps one side of the diagonal
 onto the other and preserves the prior: the diagonal is where the two regimes
-meet, and each side holds half of the prior.  On the finished ET-Delta
-runs replicate_Delta_v73-78, stages_AS_HF_Delta_d005 and
-pop250_AS_HFLF_Delta_i07 it labels 95-99.6 % of the live points as the
-straight line then fitted to them did, once the split pays (gain above
-~0.3), with an equal or larger gain; on replicate_Delta_v72_legacy and
-pop250_AS_HFLF_Delta_i05 it splits better (1.3-1.4 nat/pt against 0.5-0.7
-mid-run).  The fitted line is kept on the branch
-``archive/fitted-diagonal-split``.
+meet, and each side holds half of the prior.
 
-``nessai.flowmodel.group_mixture.ClusteredGroupMixtureFlowWrapper`` already
-implements everything a mixture-of-experts base flow needs -- per-expert
-neural flows, per-expert canonical standardisation, closed-form mixture
-weights, importance-weight-correct ``log_prob``/``sample_and_log_prob``,
-warm-starting, hysteresis across training rounds -- driven by two overridable
-hooks, ``_k_want`` (how many clusters this round) and ``_labels_for_k``
-(which cluster each point belongs to).  The default hooks fit a GMM; the
-split here replaces them with the diagonal.
+``nessai.flowmodel.group_mixture.ClusteredGroupMixtureFlowWrapper``
+implements the mixture of experts -- per-expert flows and canonical
+standardisation, closed-form mixture weights, ``log_prob`` /
+``sample_and_log_prob``, warm starts, hysteresis across training rounds --
+driven by two hooks, ``_k_want`` (how many clusters this round) and
+``_labels_for_k`` (which cluster each point belongs to).  Its default hooks
+fit a GMM; :class:`DiagonalSplitClusterWrapper` overrides them with the
+diagonal.
 
 Both experts see the same coordinates (the clustered mixture shares one
-``param_names``/reparameterisation set across experts; only the per-expert
-flow weights and canonical standardisation differ), although the plateau and
-clump branches would want different phase coordinates.
+``param_names``/reparameterisation set; only the flow weights and canonical
+standardisation are per expert), although the plateau and clump branches
+would want different phase coordinates.
 """
 
 from __future__ import annotations
@@ -63,7 +56,7 @@ from nessai.flowmodel.group_mixture import (
 )
 from nessai.flows import reset_permutations, reset_weights
 
-# A nessai child logger, so these lines land in the run's BNS.log.
+# A child of nessai's logger, so these lines land in the run's log file.
 logger = logging.getLogger("nessai.nessai_gw.clustering")
 
 __all__ = [
@@ -110,7 +103,7 @@ def _half_logdet(cov):
 def rank_gaussianise(x):
     """Each column of ``x`` mapped to standard-normal scores by rank,
     ``ndtri(rank / (n + 1))``: the same ordering with an exactly Gaussian
-    marginal, so a heavy tail no longer dominates a covariance."""
+    marginal, so a heavy tail does not dominate a covariance."""
     x = np.asarray(x, dtype=float)
     ranks = np.argsort(np.argsort(x, axis=0, kind="stable"), axis=0) + 1
     return ndtri(ranks / (x.shape[0] + 1.0))
@@ -174,23 +167,27 @@ class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
 
     The diagonal is fixed (:func:`diagonal_split_labels`); every clustering
     round (:meth:`_k_want`) only decides whether it is used, from
-    :func:`gaussian_split_gain` on the current training points.  The split
-    activates once the gain reaches :attr:`gain_on` with at least
-    :attr:`activate_fraction` of the points on each side -- and, when the
-    wrapper's ``freeze_min_size`` is set, at least
-    :attr:`activate_min_size_factor` times that many unique live points on
-    the smaller side, so a split is never born with a side the freeze would
-    catch before its expert was ever trained -- and collapses once the gain
-    drops below :attr:`gain_off` or a side falls below
-    :attr:`min_branch_fraction_floor` -- unless the wrapper's
-    ``freeze_min_size`` is set: then a side below it keeps its frozen expert
-    until it has no points left.  The base class's
-    ``k_grow_patience``/``k_shrink_patience`` add the round-to-round
-    persistence.  Before the data break the prior's symmetry each side holds
-    about half the points and the gain is negative (about -0.4 nat/pt), so the
-    split stays off until the two branches differ in shape.
+    :func:`gaussian_split_gain` on the current training points.
 
-    Tunables are class attributes, set by :func:`make_diagonal_split_cluster_flow`.
+    * The split activates once the gain reaches :attr:`gain_on` with at
+      least :attr:`activate_fraction` of the points on each side and, when
+      the wrapper's ``freeze_min_size`` is set, at least
+      :attr:`activate_min_size_factor` times ``freeze_min_size`` unique live
+      points on the smaller side (so no side is frozen before its expert has
+      trained).
+    * It collapses once the gain drops below :attr:`gain_off` or a side falls
+      below :attr:`min_branch_fraction_floor`, except that a side with fewer
+      than ``freeze_min_size`` points (when set) keeps its frozen expert
+      until it has no points left.
+
+    The base class's ``k_grow_patience``/``k_shrink_patience`` add
+    round-to-round persistence.  While the points still follow the prior's
+    symmetry each side holds about half of them and the gain is negative
+    (about -0.4 nat/pt), so the split stays off until the two branches differ
+    in shape.
+
+    Tunables are class attributes, set by
+    :func:`make_diagonal_split_cluster_flow`.
     """
 
     #: Gain (nats per training point) needed to activate the split.
@@ -229,38 +226,20 @@ class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
             with torch.no_grad():
                 self._split_gain.copy_(old._split_gain)
 
-    #: How far an expert's live population may shrink (relative to the
-    #: largest it has been since its flow weights were last (re)initialised)
-    #: before those weights get reset. ``None`` disables this entirely
-    #: (the old behaviour: warm-start forever, never reset).
+    #: How far an expert's share of the training rows may shrink, relative to
+    #: its high-water mark since its flow weights were last (re)initialised,
+    #: before those weights (and its canonical standardisation) are reset
+    #: (:meth:`_maybe_reset_shrunk_experts`, every clustering round, per
+    #: active expert).  ``None`` disables the reset.
     #:
-    #: MLE flow training only ever pulls density *towards* the current
-    #: training points -- nothing in the objective pushes density *away*
-    #: from a region once no data lands there. Every expert starts from a
-    #: shared, broad ancestor (at a *first* split, ``experts[1]`` is a
-    #: literal copy of the pre-split single flow, which was itself trained
-    #: on the *entire*, much wider, live population up to that point -- see
-    #: :meth:`_cluster`'s warm-start block, unchanged here). Continued
-    #: per-round fine-tuning on an ever-shrinking, ever-narrower routed
-    #: subset (as the branch localises) never gets a training signal to
-    #: unlearn that inherited breadth, so it can persist for tens of
-    #: thousands of iterations as free-standing, catastrophically-low-
-    #: likelihood density that ``populate()`` keeps sampling and rejecting
-    #: (see the ET-Delta v40split investigation: expert 0 shrank from
-    #: ~5000 live points at first activation to ~200, and a from-scratch
-    #: (non-warm-started) flow trained on just its current ~200 points
-    #: showed none of the stale-density lobe the live, warm-started
-    #: version did).
-    #:
-    #: Checked every clustering round, per active expert, against a
-    #: running high-water mark of that expert's own share of the training
-    #: rows since its last reset (:meth:`_maybe_reset_shrunk_experts`); tripping the
-    #: factor reinitialises that expert's flow weights (and its canonical
-    #: standardisation) so its next few training rounds rebuild density
-    #: from only the live points it actually owns now, instead of carrying
-    #: forward a wide ancestor. A *growing* population never triggers this
-    #: -- growth just means more data for the flow to (correctly) spread
-    #: over, not stale unmatched density.
+    #: Maximum-likelihood training only pulls density towards the training
+    #: points; nothing removes density from a region that no longer gets any.
+    #: An expert warm-started from a broad ancestor (at the first split
+    #: ``experts[1]`` is a copy of the single flow trained on the whole live
+    #: population) and fine-tuned on an ever narrower branch keeps the
+    #: ancestor's breadth as low-likelihood density that ``populate()`` keeps
+    #: sampling and rejecting.  After a reset the expert rebuilds its density
+    #: from the points it owns now.  A growing share never triggers a reset.
     reset_shrink_factor = 2.0
 
     #: Set by the sampler before a training (or by hand) to keep the number
@@ -288,8 +267,8 @@ class DiagonalSplitClusterWrapper(ClusteredGroupMixtureFlowWrapper):
     def _maybe_reset_shrunk_experts(self, labels):
         """Reset any active expert whose share of the training rows has
         shrunk more than :attr:`reset_shrink_factor` since its own high-water
-        mark (see that attribute's docstring for why). ``labels`` is this
-        round's per-row expert assignment, as returned by :meth:`_cluster`.
+        mark (see that attribute for why).  ``labels`` is this round's
+        per-row expert assignment.
 
         Shares, not counts: the rows sometimes carry mirror copies of the
         live points (boundary inversion with duplication) and sometimes not,
@@ -518,11 +497,13 @@ def make_diagonal_split_cluster_flow(
         Activation / collapse thresholds on :func:`gaussian_split_gain`
         (nats per point).  ``None`` keeps the class defaults (0.6 / 0.4).
     activate_fraction : float, optional
-        Minimum fraction of points on each side to activate.  ``None`` keeps :data:`MIN_BRANCH_FRACTION`.
+        Minimum fraction of points on each side to activate.  ``None`` keeps
+        :data:`MIN_BRANCH_FRACTION`.
     activate_min_round : int, optional
         Clustering rounds before the split may activate at all (0: off).
     reset_shrink_factor : float or "off", optional
-        See :attr:`DiagonalSplitClusterWrapper.reset_shrink_factor`.
+        See :attr:`DiagonalSplitClusterWrapper.reset_shrink_factor`;
+        ``"off"`` disables the reset, ``None`` keeps the class default (2).
     **kwargs
         Forwarded to
         :func:`~nessai.flowmodel.group_mixture.make_clustered_group_mixture_flow`.
