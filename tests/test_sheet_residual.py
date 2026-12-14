@@ -1068,3 +1068,158 @@ def test_independent_copy_of_shared_fits():
     new.reparam.sheet.offset_psi = 0.3
     assert ellipse.lock_slope == slope
     assert sheet.offset_psi != 0.3
+
+
+# -- psi alone (a likelihood marginalised over the phase) ---------------------
+
+PSI_ONLY_PRIME_NAMES = ["sky_u", "sky_v", "psi_res", "theta_jn_prime"]
+MARGINAL_PARAMETERS = [p for p in BNS_PARAMETERS
+                       if p not in ("phase", "geocent_time", "luminosity_distance")]
+
+
+def _psi_reparam(sheet):
+    return SheetResidualReparameterisation(
+        parameters=["psi"], prior_bounds={"psi": [0, np.pi]}, sheet=sheet)
+
+
+def test_psi_only_reparam_round_trip_and_jacobian():
+    rep = _psi_reparam(_response())
+    assert rep.prime_parameters == ["psi_res"] and not rep.has_phase
+    assert "theta_jn" not in rep.requires
+    x = _physical(2000)
+    xp, lj = _apply(rep, x)
+    assert xp["psi_res"].min() >= -1 and xp["psi_res"].max() < 1
+    y = x.copy()
+    y["psi"] = np.nan
+    y, _, lj_inv = rep.inverse_reparameterise(y, xp, np.zeros(len(x)))
+    assert _circ(y["psi"] - x["psi"], np.pi).max() < 1e-9
+    np.testing.assert_allclose(lj, -lj_inv)
+    np.testing.assert_allclose(lj, np.log(2 / np.pi))
+    # psi_res is psi minus the sky's psi*, and moves by 1 under psi + pi/2
+    z = x.copy()
+    z["psi"] = np.mod(z["psi"] + np.pi / 2, np.pi)
+    zp, _ = _apply(rep, z)
+    assert _circ(zp["psi_res"] - xp["psi_res"] - 1.0, 2.0).max() < 1e-9
+
+
+def test_psi_only_reparam_refits_without_the_phase():
+    truth = _response("sky", "sky")
+    x = _on_profile(truth, 3000, seed=8)
+    x["logL"] = 0.0
+    x["logL"][0] = 1.0
+    names = [n for n in x.dtype.names if n != "phase"]
+    x = x[names].copy()  # the phase is not a live-point field
+    rep = _psi_reparam(_response("sky", "sky"))
+    rep.update(x)
+    xp, _ = _apply(rep, x)
+    conc = np.abs(np.mean(np.exp(2j * np.pi * xp["psi_res"])))  # mod the quarter turn
+    assert conc > 0.99
+
+
+@pytest.fixture(scope="module")
+def psi_only_action():
+    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME, polarisation_quarter=True,
+                                 phase=False)
+    return PrimeSpaceTriangularGroupAction(base, PSI_ONLY_PRIME_NAMES, time=False,
+                                           sheet=_response())
+
+
+@pytest.fixture(scope="module")
+def psi_only_points(prime_points):
+    return {k: prime_points[k] for k in PSI_ONLY_PRIME_NAMES}
+
+
+def test_psi_only_action_binds_one_residual(psi_only_action):
+    assert psi_only_action._sheet_res == ("psi_res", None)
+    assert psi_only_action._action.group_size == 16
+
+
+def test_psi_only_action_matches_physical(psi_only_action, psi_only_points):
+    action = psi_only_action
+    rep = _psi_reparam(action._sheet)
+    n = len(psi_only_points["sky_u"])
+    acted, _ = action._decode(psi_only_points)
+    cos0 = -torch.sin(psi_only_points["theta_jn_prime"] * (0.5 * np.pi))
+    phys0 = {"ra": acted["ra"], "sin_dec": acted["sin_dec"], "cos_theta_jn": cos0,
+             "psi": acted["psi"]}
+    base = action._action
+    for g in range(base.group_size):
+        modes = torch.full((n,), g, dtype=torch.long)
+        phys = base(phys0, modes)
+        x = np.zeros(n, dtype=[(k, "f8") for k in ("ra", "dec", "psi")])
+        x["ra"] = phys["ra"].numpy()
+        x["dec"] = np.arcsin(phys["sin_dec"].numpy())
+        x["psi"] = phys["psi"].numpy()
+        want, _ = _apply(rep, x)
+        fwd = action(psi_only_points, modes)
+        d = torch.remainder(fwd["psi_res"] - torch.as_tensor(want["psi_res"]), 2.0)
+        assert torch.minimum(d, 2.0 - d).max() < 1e-6, g
+
+
+def test_psi_only_action_round_trip_and_domain(psi_only_action, psi_only_points):
+    n = len(psi_only_points["sky_u"])
+    count = torch.zeros(n)
+    for g in range(psi_only_action._action.group_size):
+        modes = torch.full((n,), g, dtype=torch.long)
+        fwd = psi_only_action(psi_only_points, modes)
+        back = psi_only_action(fwd, modes, inverse=True)
+        d = torch.remainder(back["psi_res"] - psi_only_points["psi_res"], 2.0)
+        assert torch.minimum(d, 2.0 - d).max() < 1e-8, g
+        count += psi_only_action.in_fundamental_domain(fwd).float()
+    assert torch.all(count == 1), count.unique(return_counts=True)
+    # the domain's polarisation clause is psi_res in [-1, 0)
+    inside = psi_only_action.in_fundamental_domain(psi_only_points)
+    assert torch.all(psi_only_points["psi_res"][inside] < 0)
+
+
+def test_psi_only_preimages_with_domain(psi_only_action, psi_only_points):
+    k = psi_only_action._action.group_size
+    full = psi_only_action.preimages(psi_only_points, k)
+    rows, mask = psi_only_action.preimages_with_domain(psi_only_points, k)
+    assert torch.equal(mask, psi_only_action.in_fundamental_domain(full).to(torch.bool))
+    for name in PSI_ONLY_PRIME_NAMES:
+        assert torch.equal(rows[name][mask], full[name][mask]), name
+    assert torch.all(mask.view(k, -1).sum(dim=0) == 1)
+
+
+def test_psi_only_reparameterisations_and_prime_names():
+    sheet = _response()
+    reps = triangular_group_reparameterisations(
+        MARGINAL_PARAMETERS, REFERENCE_TIME, phase_coordinates="sheet-residual",
+        sheet_phase=sheet)
+    assert reps["sheet-residual"] == {"parameters": ["psi"], "sheet": sheet}
+    prime = _prime_parameter_names(
+        MARGINAL_PARAMETERS, REFERENCE_TIME, psi_single=True,
+        phase_coordinates="sheet-residual", sheet_phase=sheet)
+    assert "psi_res" in prime
+    assert not {"delta_phase_res", "psi_prime", "psi_x", "t_det"} & set(prime)
+
+
+@requires_circular
+def test_psi_only_proposal_end_to_end(tmp_path):
+    """psi_res alone on the circle; a proposal trains and samples."""
+    sheet = _response()
+    cls = make_et_group_flow_proposal(
+        MARGINAL_PARAMETERS, REFERENCE_TIME, phase_reflection=True,
+        polarisation_quarter=True, psi_single=True,
+        phase_coordinates="sheet-residual", sheet_phase=sheet,
+        circular_psi_phase=True, log_mass_ratio=False,
+    )
+    fm = cls._FlowModelClass
+    assert fm.group_size == 16
+    assert fm.circular_parameters == ["psi_res"]
+    model = _stub_model(MARGINAL_PARAMETERS)
+    proposal = cls(
+        model, output=str(tmp_path), poolsize=200,
+        reparameterisations=triangular_group_reparameterisations(
+            MARGINAL_PARAMETERS, REFERENCE_TIME, log_mass_ratio=False,
+            phase_coordinates="sheet-residual", sheet_phase=sheet),
+        flow_config={"ftype": "circular", "n_blocks": 2, "n_neurons": 8,
+                     "n_layers": 1, "real_transform": "affine"},
+        training_config={"max_epochs": 3, "patience": 3},
+        latent_temperature=1.4,
+    )
+    proposal.initialise()
+    circ = _check_trained_proposal(
+        proposal, model, _prior_live_points(model, 1000))
+    assert set(circ) == {"psi_res"}

@@ -734,10 +734,15 @@ class SheetResidualReparameterisation(Reparameterisation):
     intrinsic parameters, so the Jacobian and the group action are
     unchanged; those parameters are read on the inverse pass.
 
+    With ``parameters = ["psi"]`` (a likelihood marginalised over the
+    phase) only ``psi_res`` is carried: ``psi*`` depends on the sky alone,
+    and the quarter turn shifts ``psi_res`` by 1 as above.  The prediction is
+    refitted with the phase taken as 0 (``psi*`` does not depend on it).
+
     Parameters
     ----------
     parameters : list of str
-        Must be ``["psi", "phase"]`` (in any order).
+        ``["psi", "phase"]`` (in any order), or ``["psi"]``.
     sheet : :class:`~nessai_gw._ellipse.SheetPhase`
         The prediction, shared with the group action.
     waveform_phase, frequency_range, correction_degree, doppler_vector, \
@@ -748,6 +753,8 @@ class SheetResidualReparameterisation(Reparameterisation):
     """
 
     one_to_one = False
+    #: the phase is carried (checkpoints from before the psi-only form)
+    has_phase = True
 
     def __init__(
         self,
@@ -779,27 +786,33 @@ class SheetResidualReparameterisation(Reparameterisation):
                 call[key] = value
         super().__init__(**call)
 
-        if set(self.parameters) != {"psi", "phase"}:
+        if set(self.parameters) not in ({"psi", "phase"}, {"psi"}):
             raise RuntimeError(
-                "SheetResidualReparameterisation must act on ['psi', 'phase']; "
-                f"got {self.parameters}"
+                "SheetResidualReparameterisation must act on ['psi', 'phase'] "
+                f"or ['psi']; got {self.parameters}"
             )
         if sheet is None:
             raise ValueError("SheetResidualReparameterisation needs `sheet`")
+        #: whether the phase is carried (False: a phase-marginalised likelihood)
+        self.has_phase = "phase" in self.parameters
+        inputs = ["psi", "phase"] if self.has_phase else ["psi"]
         if isinstance(
             getattr(type(self), "parameters", None), property
         ):
-            self.input_parameters = ["psi", "phase"]
+            self.input_parameters = inputs
         else:
-            self.parameters = ["psi", "phase"]
+            self.parameters = inputs
         self.sheet = sheet
-        self.prime_parameters = ["psi_res", "delta_phase_res"]
+        self.prime_parameters = (["psi_res", "delta_phase_res"] if self.has_phase
+                                 else ["psi_res"])
         if hasattr(self, "output_parameters"):
             self.output_parameters = list(self.prime_parameters)
         self.requires = ["ra", "dec"]
-        if getattr(sheet, "orientation_dependent", False):
+        if getattr(sheet, "orientation_dependent", False) and self.has_phase:
             # ObservedPhase: phase* depends on theta_jn and psi as well
             self.requires.append("theta_jn")
+        if not self.has_phase and (waveform_phase is not None or phase_offset is not None):
+            raise ValueError("waveform_phase and phase_offset need the phase")
         #: the phase at a reference frequency: its offset model
         self._phase_ref = None
         if waveform_phase is not None or phase_offset is not None:
@@ -823,7 +836,7 @@ class SheetResidualReparameterisation(Reparameterisation):
                 )
             )
         # log Jacobian: psi_res scales by 2 / pi, delta_phase_res by 1 / pi
-        self._log_j = float(np.log(2.0) - 2.0 * np.log(np.pi))
+        self._log_j = float(np.log(2.0) - (2.0 if self.has_phase else 1.0) * np.log(np.pi))
 
     def _add_phase_ref_requires(self):
         self.requires += [
@@ -861,9 +874,11 @@ class SheetResidualReparameterisation(Reparameterisation):
 
     def reparameterise(self, x, x_prime, log_j, **kwargs):
         psi_s, phase_s = self.sheet.predict(x["ra"], x["dec"])
-        phase_s = self._phase_star(x, x["psi"], phase_s)
         r_psi = np.mod(x["psi"] - psi_s, np.pi)
         x_prime[self.prime_parameters[0]] = r_psi * 2.0 / np.pi - 1.0
+        if not self.has_phase:
+            return x, x_prime, log_j + self._log_j
+        phase_s = self._phase_star(x, x["psi"], phase_s)
         x_prime[self.prime_parameters[1]] = (
             np.mod(r_psi + x["phase"] + self._shift(x) - phase_s, _TWO_PI)
             / np.pi - 1.0
@@ -873,8 +888,10 @@ class SheetResidualReparameterisation(Reparameterisation):
     def inverse_reparameterise(self, x, x_prime, log_j, **kwargs):
         psi_s, phase_s = self.sheet.predict(x["ra"], x["dec"])
         r_psi = (x_prime[self.prime_parameters[0]] + 1.0) * np.pi / 2.0
-        r_sum = (x_prime[self.prime_parameters[1]] + 1.0) * np.pi
         x["psi"] = np.mod(r_psi + psi_s, np.pi)
+        if not self.has_phase:
+            return x, x_prime, log_j - self._log_j
+        r_sum = (x_prime[self.prime_parameters[1]] + 1.0) * np.pi
         phase_s = self._phase_star(x, x["psi"], phase_s)
         x["phase"] = np.mod(r_sum - r_psi + phase_s - self._shift(x), _TWO_PI)
         return x, x_prime, log_j - self._log_j
@@ -894,6 +911,10 @@ class SheetResidualReparameterisation(Reparameterisation):
                 + self._phase_ref._exact_offset(x))
             x = x.copy()
             x["phase"] = x["phase"] + self._shift(x)
+        if not self.has_phase and len(x) and "phase" not in x.dtype.names:
+            # psi* does not depend on the phase: refit with it at 0
+            from numpy.lib import recfunctions
+            x = recfunctions.append_fields(x, "phase", np.zeros(len(x)), usemask=False)
         self.sheet.refit(x)
 
 

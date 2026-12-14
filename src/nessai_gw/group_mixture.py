@@ -952,11 +952,17 @@ class PrimeSpaceTriangularGroupAction:
         # sky (SheetResidualReparameterisation).  They replace psi and
         # delta_phase; decoded to (psi, phase) at the original sky and
         # re-encoded at the mapped one.
+        # Without the phase (a phase-marginalised likelihood) only psi_res:
+        # ``(psi_res, None)``.
         self._sheet_res = None
         if "psi_res" in names and "delta_phase_res" in names:
             if self._sheet is None:
                 raise RuntimeError("psi_res / delta_phase_res need the `sheet`")
             self._sheet_res = ("psi_res", "delta_phase_res")
+        elif "psi_res" in names and not self._action.phase:
+            if self._sheet is None:
+                raise RuntimeError("psi_res needs the `sheet`")
+            self._sheet_res = ("psi_res", None)
         self._joint = self._arg_ab is not None or self._sheet_res is not None
 
         # delta_phase: single linear polarisation-phase coordinate
@@ -1002,7 +1008,10 @@ class PrimeSpaceTriangularGroupAction:
                 missing.append("psi (psi_x/_y or psi_prime)")
             if self._delta_phase is None and self._action.phase:
                 missing.append("delta_phase")
-        if not self._action.phase and (self._joint or self._delta_phase is not None):
+        phase_coordinate = (self._arg_ab is not None or self._delta_phase is not None
+                            or (self._sheet_res is not None
+                                and self._sheet_res[1] is not None))
+        if not self._action.phase and phase_coordinate:
             raise RuntimeError("a phase coordinate in the prime space of a group "
                                "action without the phase")
         if self._theta_jn is None:
@@ -1069,6 +1078,13 @@ class PrimeSpaceTriangularGroupAction:
             r_psi = torch.ones_like(ra)
         elif self._sheet_res is not None and not sheet:
             psi, phase = torch.zeros_like(ra), torch.zeros_like(ra)
+            r_psi = torch.ones_like(ra)
+        elif self._sheet_res is not None and self._sheet_res[1] is None:
+            # psi alone (the phase marginalised): psi* depends on the sky only
+            psi_s, _, _ = self._sheet_predict(ra, sin_dec)
+            r_psi = (point_dict[self._sheet_res[0]] + 1.0) * (0.5 * np.pi)
+            psi = torch.remainder(r_psi + psi_s, np.pi)
+            phase = torch.zeros_like(ra)
             r_psi = torch.ones_like(ra)
         elif self._sheet_res is not None:
             psi_s, phase_s, state = self._sheet_predict(ra, sin_dec)
@@ -1198,6 +1214,19 @@ class PrimeSpaceTriangularGroupAction:
             av = torch.remainder(mapped["phase"] + mapped["psi"], _TWO_PI)
             out[self._arg_ab[0]] = au / np.pi - 1.0
             out[self._arg_ab[1]] = av / np.pi - 1.0
+            return {n: out[n] for n in self._prime_names}
+        if self._sheet_res is not None and self._sheet_res[1] is None:
+            # psi alone, relative to the prediction at the mapped sky
+            psi_s, _, _ = self._sheet_predict(ra_t, sin_dec_t)
+            r_psi = torch.remainder(mapped["psi"] - psi_s, np.pi)
+            out[self._sheet_res[0]] = r_psi * (2.0 / np.pi) - 1.0
+            if domain is not None:
+                domain.append(self._action.in_fundamental_domain({
+                    "ra": ra_t,
+                    "sin_dec": sin_dec_t,
+                    "cos_theta_jn": torch.zeros_like(ra_t),
+                    "psi": r_psi + self._action.polarisation_offset,
+                }))
             return {n: out[n] for n in self._prime_names}
         if self._sheet_res is not None:
             # relative to the prediction at the mapped sky
@@ -1396,7 +1425,8 @@ class PrimeSpaceTriangularGroupAction:
                 (point_dict[self._sheet_res[0]] + 1.0) * (0.5 * np.pi)
                 + self._action.polarisation_offset
             )
-            acted["phase"] = (point_dict[self._sheet_res[1]] + 1.0) * np.pi
+            if self._sheet_res[1] is not None:
+                acted["phase"] = (point_dict[self._sheet_res[1]] + 1.0) * np.pi
             return self._action.in_fundamental_domain(acted)
         if self._action.phase_reflection:
             # The base predicate's ``phase in [0, pi)`` clause is applied to
@@ -2287,6 +2317,14 @@ def triangular_group_reparameterisations(
                 if v.get("reparameterisation") == "chirp-distance"}
         reps = {**head, "sheet-residual": entry,
                 **{k: v for k, v in reps.items() if k not in head}}
+    elif phase_coordinates == "sheet-residual":
+        # the phase marginalised: psi alone, relative to the sky's psi*
+        if waveform_phase is not None:
+            raise ValueError("waveform_phase needs the phase sampled")
+        head = {k: v for k, v in reps.items()
+                if v.get("reparameterisation") == "chirp-distance"}
+        reps = {**head, "sheet-residual": {"parameters": ["psi"], "sheet": sheet_phase},
+                **{k: v for k, v in reps.items() if k not in head}}
     return _with_spin_chart(reps, spin_chart)
 
 
@@ -2484,6 +2522,9 @@ def _prime_parameter_names(
             else:
                 # single ``delta_phase`` polarisation-phase coordinate
                 out.append("delta_phase")
+        elif (name == "psi" and phase_coordinates == "sheet-residual"
+              and "phase" not in names):
+            out.append("psi_res")  # psi alone, the phase marginalised
         elif name == "psi" and phase_coordinates in _JOINT_PHASE_COORDINATES:
             continue  # folded into the pair
         elif name in TIME_PARAMETERS:
@@ -3295,7 +3336,7 @@ def make_triangular_group_flow_proposal(
     # a likelihood marginalised over the phase and the time: neither sampled
     has_phase = "phase" in names
     has_time = _time_parameter(names) in names
-    if not has_phase and phase_coordinates != "polarisation-phase":
+    if not has_phase and phase_coordinates not in ("polarisation-phase", "sheet-residual"):
         raise RuntimeError(f"phase_coordinates={phase_coordinates!r} needs the phase sampled")
     if reference_epoch is not None and not chirp_distance:
         raise RuntimeError(
@@ -3383,7 +3424,8 @@ def make_triangular_group_flow_proposal(
                 "make_group_mixture_flow accepts `circular_parameters`."
             )
         if action._sheet_res is not None:
-            circles = {n: POLARISATION_PHASE_CIRCLE for n in action._sheet_res}
+            circles = {n: POLARISATION_PHASE_CIRCLE for n in action._sheet_res
+                       if n is not None}
         elif not has_phase:
             # psi alone: the quarter turn psi -> psi + pi/2 glues the ends
             # of its fundamental interval, as it does psi and delta_phase's
