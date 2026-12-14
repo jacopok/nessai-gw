@@ -3,17 +3,16 @@
 nessai's :mod:`nessai.flowmodel.group_mixture` can learn a discrete mixture
 over a finite symmetry group that acts on the (physical) parameters, letting
 the normalising flow model a single mode while the mixture accounts for the
-others.  This module provides the group for a single triangular / equilateral
-planar ground-based detector -- the motivating case is one Einstein Telescope
-(ET) site, but nothing here is ET-specific: :class:`TriangularDetectorGroupAction`
-takes the detector plane normal and vertex position as arguments, and
-:class:`ETTriangleGroupAction` is only a thin subclass that fills in the ET-EMR
-(Meuse-Rhine) geometry (:data:`ET_EMR_PLANE_NORMAL`, :data:`ET_EMR_VERTEX`).
+others.  This module provides the group for a single triangular planar
+ground-based detector.  Nothing here is specific to the Einstein Telescope
+(ET): :class:`TriangularDetectorGroupAction` takes the detector plane normal
+and vertex position as arguments, and :class:`ETTriangleGroupAction` is a
+thin subclass that fills in the ET-EMR (Meuse-Rhine) geometry
+(:data:`ET_EMR_PLANE_NORMAL`, :data:`ET_EMR_VERTEX`).
 
-In the long-wavelength / "frozen" limit the extrinsic likelihood of a single
-triangular detector is invariant under an eight-element group.  This is the
-exact analogue of the LISA sky-mode degeneracy summarised in Table III (and
-Eqs. 63-65) of
+In the long-wavelength ("frozen") limit the extrinsic likelihood of a single
+triangular detector is invariant under an eight-element group, the analogue
+of the LISA sky-mode degeneracy of Table III (and Eqs. 63-65) of
 
     S. Marsat, J. G. Baker and T. Dal Canton,
     "Exploring the Bayesian parameter estimation of binary black holes with
@@ -51,37 +50,39 @@ The reference phase ``phase`` is unchanged by every element of this group.
 The four rotations and the two reflection states give ``4 x 2 = 8`` elements;
 the group is :math:`\\mathbb{Z}_4 \\times \\mathbb{Z}_2` (abelian).
 
-Optionally (``ETTriangleGroupAction(phase_reflection=True)``) a third
-:math:`\\mathbb{Z}_2` factor ``phase -> phase + pi`` is folded in -- the
-dominant-(2, 2)-mode degeneracy ``h ~ e^{-2i phi_c}`` -- giving a 16-element
-group :math:`\\mathbb{Z}_4 \\times \\mathbb{Z}_2 \\times \\mathbb{Z}_2`.  This
-extra symmetry is only *approximate* (higher modes / tides break it weakly),
-but the group-mixture wrapper fits the per-element weights from data and
-importance sampling corrects the residual, so it need not be exact.  Modes
-``0..7`` are exactly the 8-element group; ``8..15`` are their
-``phase``-flipped images.
+Two optional phase-sector factors extend it.  Both are degeneracies of the
+dominant (2, 2) mode only (higher modes and tides break them weakly); the
+group-mixture wrapper fits the per-element weights from data and importance
+sampling corrects the residual, so they need not be exact:
+
+* ``phase_reflection``: ``phase -> phase + pi`` (``h_22 ~ e^{-2i phase}``), a
+  third :math:`\\mathbb{Z}_2`, giving 16 elements; modes ``8..15`` are the
+  ``phase``-flipped images of modes ``0..7``;
+* ``polarisation_quarter``: ``{psi -> psi + pi/2, phase -> phase - pi/2}``,
+  whose square is the ``phase + pi`` flip, so the phase sector becomes a
+  :math:`\\mathbb{Z}_4` and the group has 32 elements.
+
+Without the phase (``phase=False``, a likelihood marginalised over it) the
+quarter turn acts on ``psi`` alone, a :math:`\\mathbb{Z}_2` since ``psi`` has
+period ``pi``, and ``phase_reflection`` is the identity.
 
 Polarisation-phase coordinate
 -----------------------------
 For the dominant (2, 2) mode the extrinsic likelihood constrains only
 ``phase + sign(cos theta_jn) * psi`` (``phase + psi`` face-on, ``phase - psi``
 face-off); the orthogonal combination is nearly flat.  The group wiring
-therefore carries ``phase`` as the **single** bounded coordinate
-``delta_phase = phase + sign(cos theta_jn) * psi``
+therefore carries ``phase`` as the single bounded coordinate
+``delta_phase = phase + sign(cos theta_jn) * psi`` in ``[-1, 1)``
 (:class:`~nessai_gw.reparameterisations.phase.PolarisationPhaseReparameterisation`,
-``polarisation-phase``) so that ridge is an explicit flow axis and ``psi`` is
-left as the broad orthogonal coordinate.  ``delta_phase`` is a single
-``[-1, 1)`` coordinate, *not* an ``Angle`` Cartesian pair: with the ridge
-well-measured the pair's free ``chi(2)`` radius made the flow-facing marginal a
-leptokurtic scale mixture (origin cusp), which the single base flow fit badly.
+``polarisation-phase``), so that ridge is a flow axis and ``psi`` is the broad
+orthogonal coordinate.  It is not an ``Angle`` Cartesian pair: with the ridge
+well measured, the pair's free ``chi(2)`` radius makes the flow-facing
+marginal a leptokurtic scale mixture (a cusp at the origin).
 
-The sign must be taken from ``cos theta_jn``: the fundamental domain used above
-canonicalises the detector-plane hemisphere (``beta_f >= 0``), *not*
-face-on/off, so the folded posterior keeps a face-on/off mix and a sign-free
-``phase + psi`` is the *flat* direction for the face-off part (a flow-fit study
-on the ET BNS posterior, ``examples/validate_polarisation_phase.py``, made this
-concrete: ``phase + psi`` fit worse than the plain ``phase`` pair, while
-``phase + sign(cos theta_jn) * psi`` cut the flow NLL by ~1.5 nat).
+The sign is taken from ``cos theta_jn`` because the fundamental domain
+canonicalises the detector-plane hemisphere (``beta_f >= 0``), not
+face-on/off: the folded posterior keeps both, and for its face-off part a
+sign-free ``phase + psi`` is the flat direction.
 
 ``phase`` is group-invariant, so :class:`PrimeSpaceTriangularGroupAction` fixes
 ``phase_inv = delta_phase_in - sign(cos theta_jn)_in * psi_in`` on decode and
@@ -94,39 +95,36 @@ With the default period ``2*pi`` the map is an exact bijection; ``delta_phase``
 is additionally invariant modulo ``pi``.
 
 With ``phase_reflection`` the fundamental-domain test for the extra
-:math:`\\mathbb{Z}_2` is taken on ``delta_phase`` (the *flow* coordinate),
-``delta_phase in [0, pi)`` -- **not** on the raw invariant ``phase``.  The two
-differ by ``sign(cos theta_jn) * psi`` and ``psi`` is unconstrained, so a
-raw-``phase`` cut is uncorrelated with the ``delta_phase`` the base flow
-actually sees and never folds the ``delta_phase -> delta_phase + pi``
-degeneracy.  ``_encode`` shifts ``delta_phase`` by ``pi`` under a
-``phase``-flip, so ``delta_phase in [0, pi)`` is the matching domain.
+:math:`\\mathbb{Z}_2` is ``delta_phase in [0, pi)``, on the flow coordinate
+rather than on the invariant ``phase``: the two differ by
+``sign(cos theta_jn) * psi`` with ``psi`` unconstrained, so a cut on
+``phase`` would not fold the ``delta_phase -> delta_phase + pi`` degeneracy
+the base flow sees.  ``_encode`` shifts ``delta_phase`` by ``pi`` under a
+``phase`` flip, so ``delta_phase in [0, pi)`` is the matching domain.
 
 Timing coordinate
 -----------------
 Unlike LISA, a ground-based triangle sits at an appreciable offset ``r_det``
-(the detector ``vertex``) from the geocenter, so the sky degeneracy is only a
-degeneracy of the *detector-frame* arrival time ``t_det`` -- the arrival time at
-the detector centre -- not of the geocentric time ``geocent_time`` that bilby
-samples.  With ``n`` the unit vector towards the source,
+(the detector ``vertex``) from the geocenter, so the sky degeneracy is a
+degeneracy of the arrival time at the detector centre, ``t_det``, not of the
+geocentric time ``geocent_time`` that bilby samples.  With ``n`` the unit
+vector towards the source,
 
     t_det = geocent_time + delay(n),   delay(n) = -(n . r_det) / c
 
 (``delay`` is bilby's ``time_delay_from_geocenter``, ``t_det - geocent_time``;
-cf. Eq. 22 of Santoliquido
-et al. 2025, arXiv:2504.21087, whose bimodal ``geocent_time`` posterior is
-exactly this offset seen in the wrong coordinate).
+cf. Eq. 22 of Santoliquido et al. 2025, arXiv:2504.21087, whose bimodal
+``geocent_time`` posterior is this offset seen in the wrong coordinate).
 
-The default (prime-space) wiring therefore reparameterises ``geocent_time`` to
-``t_det`` (:class:`~nessai_gw.reparameterisations.time.DetectorCenterTimeReparameterisation`,
-``detector-center-time``; see Tissino et al. 2026, arXiv:2606.04918,
-https://arxiv.org/abs/2606.04918).  Because ``t_det`` is invariant under every
-element of the frozen-limit group,
-:class:`PrimeSpaceTriangularGroupAction` carries the ``t_det`` prime coordinate
-through **unchanged** -- time need not be acted on at all.
+The prime-space wiring therefore reparameterises ``geocent_time`` to ``t_det``
+(:class:`~nessai_gw.reparameterisations.time.DetectorCenterTimeReparameterisation`,
+``detector-center-time``; Tissino et al. 2026, arXiv:2606.04918).  ``t_det``
+is invariant under every element of the frozen-limit group, so
+:class:`PrimeSpaceTriangularGroupAction` carries it through unchanged.
 
-The physical-space :class:`TriangularDetectorGroupAction` still works in
-``geocent_time`` and so must carry it along by the change in the geocenter-to-detector delay::
+The physical-space :class:`TriangularDetectorGroupAction` works in
+``geocent_time`` and carries it along by the change in the
+geocenter-to-detector delay::
 
     geocent_time -> geocent_time + delay(n) - delay(n')
 
@@ -134,18 +132,18 @@ where ``n'`` is the transformed source direction.  This is an additive shift
 that depends only on the (already transformed) sky position, so it leaves the
 Jacobian of the whole action equal to one.
 
-The transformations act on the *geocentric* parameters used by bilby, but in
-the measure-preserving coordinates ``ra``, ``sin_dec`` (``= sin(dec)``),
+The transformations act on the geocentric parameters used by bilby, in the
+measure-preserving coordinates ``ra``, ``sin_dec`` (``= sin(dec)``),
 ``cos_theta_jn`` (``= cos(theta_jn)``), ``psi``, ``phase`` and
-``geocent_time``.  The sky
-rotations/reflection are isometries of the sphere, so they preserve
-``d(ra) d(sin_dec)``; the reflection sends ``cos_theta_jn -> -cos_theta_jn``;
-and ``psi`` only picks up constant shifts and a sign flip.  The whole action
-therefore has unit Jacobian in these coordinates -- which is what
+``geocent_time``.  The sky rotations/reflection are isometries of the
+sphere, so they preserve ``d(ra) d(sin_dec)``; the reflection sends
+``cos_theta_jn -> -cos_theta_jn``; and ``psi`` only picks up constant shifts
+and a sign flip.  The whole action therefore has unit Jacobian in these
+coordinates, as
 :class:`nessai.flowmodel.group_mixture.DiscreteGroupMixtureFlowWrapper`
-assumes (it treats the action as measure-preserving).  In the raw angles
-``dec`` / ``theta_jn`` it would *not* be, and the omitted ``cos(dec)`` /
-``sin(theta_jn)`` factors wreck the importance weights.
+assumes.  In the raw angles ``dec`` / ``theta_jn`` it would not, and the
+omitted ``cos(dec)`` / ``sin(theta_jn)`` factors would bias the importance
+weights.
 
 Points are carried into the detector-plane frame, transformed there, and
 carried back, using exactly bilby's polarisation-tensor convention (Nishizawa
@@ -202,8 +200,8 @@ _EPS = 1e-30
 
 #: nessai ``Angle`` reparameterisation convention: the Cartesian angle stored by
 #: the flow is ``physical_angle * scale``.  ``angle-pi`` (used for ``psi``) has
-#: ``scale = 2``.  ``psi`` is the only extrinsic coordinate still carried as an
-#: ``Angle`` Cartesian pair.
+#: ``scale = 2``.  ``psi`` is the only acted coordinate that can be an
+#: ``Angle`` Cartesian pair (without ``psi_single``).
 _ANGLE_SCALE = {"psi": 2.0}
 
 #: ``polarisation-phase`` scale (must match the value the ``polarisation-phase``
@@ -218,9 +216,9 @@ _DELTA_PHASE_SCALE = 1.0
 #: Tuned for an ET-scale site; a very different geometry may want it revisited.
 _GEOCENT_SCALE = 5e-3
 
-#: Numerical-safety floor on the measured canonical std (nessai's
-#: ``DiscreteGroupMixtureFlowWrapper`` clamps to this, purely to avoid a
-#: literal std of 0); it should stay far below any real posterior width.
+#: Floor on the canonical std estimated by nessai's
+#: ``DiscreteGroupMixtureFlowWrapper`` (only to avoid a std of 0); it should
+#: stay far below any real posterior width.
 _MIN_CANON_STD = 1e-6
 
 
@@ -362,7 +360,7 @@ def _polarisation_angle(m: torch.Tensor, u: torch.Tensor, v: torch.Tensor):
 
 
 class TriangularDetectorGroupAction:
-    """Callable eight-element group action for a triangular detector.
+    """Callable group action for a triangular detector (8, 16 or 32 elements).
 
     Detector-agnostic: the only inputs that depend on the instrument are the
     Earth-fixed plane normal and vertex position.  :class:`ETTriangleGroupAction`
@@ -387,27 +385,30 @@ class TriangularDetectorGroupAction:
         to carry ``geocent_time`` along with the sky transformation.  Use
         :func:`detector_vertex` to build one from a bilby interferometer list.
     phase_reflection : bool, optional
-        If ``True``, fold in the extra ``phase -> phase + pi`` (2, 2)-mode
-        degeneracy as a third ``Z2`` factor, giving a **16-element** group
-        (``group_size = 16``).  This symmetry is only *approximate* (higher
-        modes / tides break it weakly) -- the group-mixture wrapper fits the
-        per-element weights from data and importance sampling corrects the
-        residual, so nothing here needs it to be exact.  Default ``False``
-        (the long-wavelength-exact 8-element group).
+        Fold in the ``phase -> phase + pi`` (2, 2)-mode degeneracy as a third
+        ``Z2`` factor (16 elements; see the module docstring).  Default
+        ``False`` (the long-wavelength-exact 8-element group).
+    azimuth_offset : float, optional
+        In-plane rotation (rad) of the detector frame about the plane
+        normal, which moves the Z4 fundamental-domain seams.  Default ``0.0``.
+    polarisation_quarter : bool, optional
+        Fold in the (2, 2)-mode quarter turn ``{psi -> psi + pi/2, phase ->
+        phase - pi/2}`` (32 elements; implies ``phase_reflection``).
+        Default ``False``.
     polarisation_offset : float, optional
         Only used with ``polarisation_quarter``.  The canonical-point test in
         :meth:`in_fundamental_domain` picks the image with
-        ``psi mod pi < pi/2`` -- an arbitrary seam, exactly like the sky's Z4
-        wedge boundary that ``azimuth_offset`` moves.  If a run's actual ``psi`` posterior
-        straddles that seam (its bulk sits near ``0`` or ``pi/2``), points on
-        either side fold to *different* ``phase_step`` images even though
-        they are the same continuous population -- an apparent bimodal
-        ``(psi, phase)`` split that is really just the arbitrary zero-point
-        cutting through the peak, not a second solution.  This shifts the
-        seam: the test becomes
-        ``(psi - polarisation_offset) mod pi < pi/2`` (this only changes
-        which orbit representative is canonical -- the group action on the
-        physical parameters is unchanged).  Default ``0.0``.
+        ``(psi - polarisation_offset) mod pi < pi/2``.  The seam is arbitrary,
+        like the sky's Z4 wedge boundary that ``azimuth_offset`` moves: if the
+        ``psi`` posterior straddles it, points on either side fold to
+        different ``phase_step`` images and one population looks like a
+        bimodal ``(psi, phase)`` split.  The offset moves the seam off the
+        peak; it only changes which orbit representative is canonical, not
+        the action.  Default ``0.0``.
+    phase : bool, optional
+        Whether ``phase`` is a coordinate.  ``False`` for a likelihood
+        marginalised over the phase: the quarter turn then acts on ``psi``
+        alone and ``phase_reflection`` is dropped.  Default ``True``.
     """
 
     parameters = TRIANGULAR_DETECTOR_PARAMETERS
@@ -425,19 +426,15 @@ class TriangularDetectorGroupAction:
         phase=True,
     ):
         self.reference_time = float(reference_time)
-        #: Whether the orbital phase is a coordinate. Without it (a
-        #: likelihood marginalised over the phase) the phase sector acts on
-        #: psi alone: ``polarisation_quarter`` is ``psi -> psi + pi/2`` (a
-        #: ``Z2``, psi having period pi), and ``phase_reflection`` is the
-        #: identity (dropped).
+        #: Whether the orbital phase is a coordinate (see the class
+        #: docstring).
         self.phase = bool(phase)
-        #: Shifts the psi-based seam ``in_fundamental_domain`` uses to pick
-        #: the canonical ``phase_step`` image; see the class docstring.
+        #: Moves the psi seam ``in_fundamental_domain`` uses to pick the
+        #: canonical ``phase_step`` image; see the class docstring.
         self.polarisation_offset = float(polarisation_offset)
-        #: Fold the (2, 2)-mode polarisation/phase quarter turn
-        #: ``{psi -> psi + pi/2, phase -> phase - pi/2}`` -- promotes the phase
-        #: sector from a ``Z2`` (``phase -> phase + pi``, its square) to a
-        #: ``Z4`` and doubles the group to 32.  Implies ``phase_reflection``.
+        #: Fold the (2, 2)-mode quarter turn ``{psi -> psi + pi/2, phase ->
+        #: phase - pi/2}``: the phase sector becomes a ``Z4`` (its square is
+        #: ``phase -> phase + pi``).  Implies ``phase_reflection``.
         self.polarisation_quarter = bool(polarisation_quarter)
         self.phase_reflection = self.phase and (
             bool(phase_reflection) or self.polarisation_quarter
@@ -448,9 +445,9 @@ class TriangularDetectorGroupAction:
         #: In-plane rotation (rad) of the detector frame about the plane
         #: normal; moves the Z4 fundamental-domain seams off the sky peak.
         self.azimuth_offset = float(azimuth_offset)
-        #: Instance attribute (shadows the class default): 32 with the
-        #: polarisation/phase quarter turn, 16 with ``phase -> phase + pi``,
-        #: else 8.
+        #: Shadows the class default: 8 times the quarter turn's elements
+        #: with ``polarisation_quarter``, 16 with ``phase_reflection``, else
+        #: 8.
         self.group_size = (
             TRIANGULAR_DETECTOR_GROUP_SIZE * self._quarter_steps
             if self.polarisation_quarter
@@ -557,10 +554,11 @@ class TriangularDetectorGroupAction:
 
         ``k`` in ``0..3`` is the ``Z4`` sky rotation, ``reflected`` the ``Z2``
         detector-plane reflection.  ``phase_step`` is the phase-sector element:
-        a bool ``phase -> phase + pi`` flag for the 8/16-element group, or an
-        int ``0..3`` (``modes // 8``) for the 32-element polarisation/phase
-        ``Z4`` -- ``{psi -> psi + step*pi/2, phase -> phase - step*pi/2}``
-        (``step = 2`` reproduces the ``phase -> phase + pi`` flip).
+        a bool ``phase -> phase + pi`` flag for the 8/16-element group, or,
+        with ``polarisation_quarter``, the int ``step = modes // 8`` of the
+        quarter turn ``{psi -> psi + step*pi/2, phase -> phase - step*pi/2}``
+        (``0..3``, ``step = 2`` being the ``phase -> phase + pi`` flip;
+        ``0..1`` without the phase).
         """
         k = torch.remainder(modes, 4).to(torch.float64)
         reflected = (
@@ -603,14 +601,10 @@ class TriangularDetectorGroupAction:
         rather than the flat 16/32 joint counts.
 
         ``k`` and the reflection are one factor because the sky modes do not
-        depopulate as a product: once the sky ring starts to empty, the
-        surviving modes pair a rotation with a reflection (ET-Delta v59 at
-        it 160k kept only (k=0, reflected) and (k=2, not reflected)), and
-        the product of their marginals put half the weight on empty modes.
-        The phase step stays independent of both.  On the live points of
-        ET-Delta v59, v63 and v66 the joint sky factor brought the
-        factorisation error back to the Poisson floor, at a cost of 2-4% in
-        acceptance factor where the factors are independent.
+        depopulate as a product: when the sky ring empties, the surviving
+        modes pair a rotation with a reflection (e.g. only ``(k=0,
+        reflected)`` and ``(k=2, not reflected)``), and a product of the two
+        marginals would put half the weight on empty modes.
         """
         if self.polarisation_quarter:
             return [8, self._quarter_steps]
@@ -674,12 +668,6 @@ class TriangularDetectorGroupAction:
         if self.phase:
             out["phase"] = phase_t
 
-        # Physical-space path only: the sky degeneracy fixes the detector-frame
-        # arrival time, not the geocentric one, so carry geocent_time along by
-        # the change in the geocenter-to-detector delay (Santoliquido et al.
-        # 2025, Eq. 22).  The prime-space adapter instead reparameterises to the
-        # invariant detector-centre time and omits this key entirely (Tissino et
-        # al. 2026, arXiv:2606.04918).
         if "phi_jl" in point_dict:
             # precessing spins: N -> -N in the binary frame (module docstring)
             out["phi_jl"] = torch.where(
@@ -687,6 +675,11 @@ class TriangularDetectorGroupAction:
                 torch.remainder(point_dict["phi_jl"] + np.pi, _TWO_PI),
                 point_dict["phi_jl"],
             )
+        # The sky degeneracy fixes the arrival time at the detector, not the
+        # geocentric one: carry the time along by the change in the
+        # geocenter-to-detector delay (Santoliquido et al. 2025, Eq. 22).  The
+        # prime-space adapter carries the invariant detector-centre time
+        # instead and passes no time key.
         for key in TIME_PARAMETERS:
             if key in point_dict:
                 out[key] = (
@@ -713,8 +706,9 @@ class TriangularDetectorGroupAction:
         The canonical point is the one whose detector-frame azimuth lies in
         ``[0, pi / 2)`` and which sits on the ``beta >= 0`` side of the
         detector plane -- exactly one of the eight images of a generic point.
-        With ``phase_reflection`` it is additionally the one with
-        ``phase in [0, pi)`` -- one of the sixteen images.
+        With ``phase_reflection`` it also has ``phase in [0, pi)``, and with
+        ``polarisation_quarter`` also ``(psi - polarisation_offset) mod pi <
+        pi / 2``.
         """
         dec = torch.asin(torch.clamp(point_dict["sin_dec"], -1.0, 1.0))
         lam_f, beta_f, _ = self._to_frame(
@@ -727,9 +721,8 @@ class TriangularDetectorGroupAction:
                 torch.remainder(point_dict["phase"], _TWO_PI) < np.pi
             )
         if self.polarisation_quarter:
-            # phase-sector Z4: also fold (psi - polarisation_offset) to
-            # [0, pi/2) -- the offset moves this seam off the psi peak (see
-            # the class docstring / recommended_polarisation_offset).
+            # phase-sector Z4: (psi - polarisation_offset) in [0, pi/2) (see
+            # recommended_polarisation_offset)
             mask = mask & (
                 torch.remainder(
                     point_dict["psi"] - self.polarisation_offset, np.pi
@@ -741,11 +734,10 @@ class TriangularDetectorGroupAction:
 # ---------------------------------------------------------------------------
 # Prime-space adapter + proposal wiring
 #
-# :func:`make_triangular_group_flow_proposal` maps the acted physical
-# coordinates out of the nessai-gw prime vector, runs the unchanged group action, and re-encodes
-# onto vectors of the *same* radii -- an exact unit-Jacobian prime-space map with
-# no per-call numpy round-trip through the reparameterisation.  This mirrors the
-# wiring tuned in the ``xG_inference`` ET replay optimisation.
+# :class:`PrimeSpaceTriangularGroupAction` decodes the acted physical
+# coordinates from the nessai-gw prime vector, runs the group action, and
+# re-encodes onto vectors of the same radii: an exact unit-Jacobian
+# prime-space map with no numpy round trip through the reparameterisations.
 # ---------------------------------------------------------------------------
 
 
@@ -799,6 +791,15 @@ class PrimeSpaceTriangularGroupAction:
         ``sign(cos theta_jn)`` for the ``delta_phase`` coordinate.
     ellipse_scale : float, optional
         The ``scale`` the reparameterisation was built with (default 1).
+    ellipse_coordinate : {"angle", "cos"}, optional
+        The ``coordinate`` the reparameterisation was built with (default
+        ``"angle"``).
+    sheet : nessai_gw._ellipse.SheetPhase, optional
+        The prediction of the ``sheet-residual`` phase coordinates, whose
+        ``psi_res`` / ``delta_phase_res`` replace ``psi`` and ``delta_phase``.
+    time : bool, optional
+        Whether the time is sampled (default ``True``).  ``False`` for a
+        likelihood marginalised over it: there is no ``t_det`` coordinate.
     """
 
     def __init__(self, action, prime_names, ellipse=None, ellipse_scale=1.0,
@@ -812,9 +813,9 @@ class PrimeSpaceTriangularGroupAction:
         # SheetPhase prediction at the sky position.
         self._sheet = sheet
         # ``polarisation-ellipse``: the theta_jn prime is the residual
-        # ``cos theta_jn - cos iota*(n)``, so ``sign(cos theta_jn)`` -- which the
-        # delta_phase coordinate needs -- is no longer just ``-sign(u)``.  The
-        # ellipse recovers it from the (already decoded) sky.
+        # ``cos theta_jn - cos iota*(n)``, so ``sign(cos theta_jn)``, which
+        # the delta_phase coordinate needs, is not ``-sign(u)``.  The ellipse
+        # recovers it from the (already decoded) sky.
         self._ellipse = ellipse
         self._ellipse_scale = float(ellipse_scale)
         self._ellipse_coordinate = ellipse_coordinate
@@ -899,11 +900,9 @@ class PrimeSpaceTriangularGroupAction:
                 "sheet-residual phase coordinates")
         # On the sheet-residual path the action sends the theta_jn residual u
         # to -u under a reflection, which is a group action in the prime space
-        # whatever frame the ellipse is in: the ellipse stays at the merger's
-        # Earth orientation, where the lock is tightest (on the ET-Delta
-        # stages_AS_HF_Delta_d1238 live points the residual is 0.003 wide at the
-        # merger, 0.006 at 6 min before it and 0.025 at 30 min), as the
-        # sheet's (psi, phase) prediction does; the residual is then exactly
+        # whatever frame the ellipse is in.  The ellipse, like the sheet's
+        # (psi, phase) prediction, stays at the merger's Earth orientation,
+        # where the lock is tightest; the residual is then exactly
         # equivariant only at the merger's epoch.
         self._action.set_gmst(gmst)
         self._sky_R = torch.as_tensor(
@@ -942,12 +941,9 @@ class PrimeSpaceTriangularGroupAction:
         )
 
         # arg-alpha-beta: the two circular-polarisation phase coordinates
-        # (ArgAlphaBetaReparameterisation).  When present they REPLACE both the
-        # ``psi`` and ``delta_phase`` flow coordinates: they already fold the
-        # polarisation-quarter Z4 (they are invariant under it), so the only
-        # group action left on the phase sector is a joint ``+pi`` shift for the
-        # odd sky-Z4 rotations and an ``alpha <-> beta`` swap under the plane
-        # reflection -- applied directly in :meth:`_encode`.
+        # (ArgAlphaBetaReparameterisation), which replace both the ``psi`` and
+        # ``delta_phase`` flow coordinates.  :meth:`_encode` re-encodes them
+        # from the group-transformed (psi, phase).
         self._arg_ab = None
         if "arg_alpha" in names and "arg_beta" in names:
             self._arg_ab = ("arg_alpha", "arg_beta")
@@ -1385,8 +1381,7 @@ class PrimeSpaceTriangularGroupAction:
         # psi and phase: the sheet's prediction is not needed
         acted, aux = self._decode(point_dict, sheet=self._sheet_res is None)
         # _decode carries a dummy cos(theta_jn) (the action only flips it);
-        # a predicate on it (the inclination reflection's cos >= 0) needs
-        # its sign
+        # a base predicate that reads it needs its sign
         acted = dict(acted)
         acted["cos_theta_jn"] = aux["sign_ct"]
         if self._arg_ab is not None:
@@ -1411,16 +1406,10 @@ class PrimeSpaceTriangularGroupAction:
             acted["phase"] = (point_dict[self._sheet_res[1]] + 1.0) * np.pi
             return self._action.in_fundamental_domain(acted)
         if self._action.phase_reflection:
-            # The base action folds the phase-reflection Z2 by testing
-            # ``phase in [0, pi)`` on the raw invariant phase.  In prime space
-            # the flow coordinate is ``delta_phase = phase + sign_ct * psi``,
-            # not the raw phase, and psi is unconstrained -- so the raw-phase
-            # cut is ~a coin flip w.r.t. delta_phase and never actually folds
-            # the ``delta_phase -> delta_phase + pi`` (2, 2)-mode degeneracy the
-            # base flow sees.  ``_encode`` under ``phase_flipped`` shifts
-            # delta_phase by pi, so ``delta_phase in [0, pi)`` is the matching
-            # fundamental domain -- test that instead (base uses ``phase`` only
-            # for this clause).
+            # The base predicate's ``phase in [0, pi)`` clause is applied to
+            # the flow coordinate ``delta_phase = phase + sign_ct * psi``
+            # instead (see the module docstring); the base predicate reads
+            # ``phase`` only for this clause.
             acted = dict(acted)
             acted["phase"] = acted["phase"] + aux["sign_ct"] * acted["psi"]
         return self._action.in_fundamental_domain(acted)
@@ -1467,10 +1456,10 @@ class SkyOctantProbit:
     ``sky_u`` alone (it is then an angle of a
     :class:`CircularCanonicalTransform`) and probits ``sky_v`` only.
 
-    ``theta_half=True`` (a group that folds ``cos theta_jn >= 0``, i.e. the
-    single interferometer's inclination reflection) also maps the canonical
-    ``theta_jn_prime in [-1, 0]`` to ``Phi^-1(1 + theta_jn_prime)``, so the
-    base flow sees no wall at edge-on either.
+    ``theta_half=True`` (for a group that folds ``cos theta_jn >= 0``) also
+    maps the canonical ``theta_jn_prime in [-1, 0]`` to
+    ``Phi^-1(1 + theta_jn_prime)``, so the base flow sees no wall at edge-on
+    either.
     """
 
     def __init__(self, param_names=None, u_scale=4.0, v_scale=2.0,
@@ -1792,20 +1781,17 @@ def triangular_group_reparameterisations(
       :data:`_GEOCENT_SCALE` keep the GPS epoch off the flow.
     * ``phase`` -> ``polarisation-phase``: a **single** ``[-1, 1)`` coordinate
       ``delta_phase = phase + sign(cos theta_jn) * psi``, making the
-      likelihood-constrained polarisation/phase combination an explicit flow
-      axis instead of a thin diagonal ridge across four prime coordinates -- and
-      *without* the ``Angle`` pair's free ``chi(2)`` radius, whose scale mixing
-      with a well-measured ridge left a leptokurtic origin cusp the base flow
-      fit poorly.  ``psi`` (``angle-pi``) and ``theta_jn`` (``angle-sine``) are
-      prerequisites of this coordinate.
+      likelihood-constrained polarisation/phase combination a flow axis
+      instead of a thin diagonal ridge (see the module docstring).  ``psi``
+      (``angle-pi``) and ``theta_jn`` (``angle-sine``) are prerequisites of
+      this coordinate.
     * ``luminosity_distance`` -> ``chirp-distance`` (only if ``chirp_distance``
       is set): the Roulet et al. 2022 (arXiv:2207.03508, Eqs. 9, 18) coordinate
       ``chirp_distance = luminosity_distance / (chirp_mass^{5/6} |R_k0|)``,
       which strips out the dominant-mode antenna-pattern amplitude at a fixed
-      reference detector ``k0`` -- removing the ``luminosity_distance`` <->
+      reference detector ``k0``, removing the ``luminosity_distance`` <->
       ``theta_jn`` degeneracy that otherwise dominates a single triangular
-      detector's posterior (``corr = 0.998`` on the unreparameterised
-      ET-Delta coordinate).  ``chirp_mass`` (``mass``), ``theta_jn`` and
+      detector's posterior.  ``chirp_mass`` (``mass``), ``theta_jn`` and
       ``ra``/``dec``/``psi`` are prerequisites, so this is ranked ahead of
       everything else in the returned dict.  ``|R_k0|`` is invariant under
       the group (see :mod:`nessai_gw._effective_distance`), so the prime-space
@@ -1922,7 +1908,7 @@ def triangular_group_reparameterisations(
         Reparameterise the six precessing spin parameters jointly
         (``precessing-spin``, above): ``True`` or ``"cogwheel"`` for the
         cogwheel chart, ``"cartesian"`` for the Cartesian in-plane spins
-        (runs made before the cogwheel chart).  Needs ``mass_ratio`` to be
+        (the older chart).  Needs ``mass_ratio`` to be
         sampled; does nothing unless all six are.  Default ``False``.
     effective_tidal_deformability : bool, optional
         Reparameterise ``lambda_1``, ``lambda_2`` jointly as
@@ -2073,23 +2059,18 @@ def triangular_group_reparameterisations(
             "sheet_phase only with it"
         )
 
-    # ``polarisation-phase`` reads x-space ``psi`` and ``theta_jn`` on its
-    # inverse, and ``detector-center-time`` reads x-space ``ra`` / ``dec``, so
-    # ``CombinedReparameterisation.check_order`` -- which walks the
-    # reparameterisations in reverse -- needs the ``phase`` and ``geocent_time``
-    # entries to sort *ahead of* the coordinates they consume on the inverse.
-    # The sorter only orders by forward-input arity and keeps insertion order on
-    # ties (all are arity 1) and ignores inverse inputs entirely, so we emit
-    # ``phase`` / ``geocent_time`` first here.  ``psi`` (``angle-pi``) and the
-    # sky ``AnglePair`` are added later by ``add_default_reparameterisations``
-    # and so are always behind these.
-    # ``check_order`` walks the list in reverse for the inverse pass, so a
-    # reparameterisation must sort *ahead of* everything it consumes there.
-    # ``polarisation-phase`` reads ``psi`` and ``theta_jn``;
-    # ``detector-center-time`` and ``polarisation-ellipse`` read ``ra`` / ``dec``
-    # -- and ``polarisation-ellipse`` supplies the ``theta_jn`` that
-    # ``polarisation-phase`` needs, so it has to sit between the two.
-    # the coalescence time: bilby's GPS time or its offset from an origin
+    # Order of the entries: ``CombinedReparameterisation.check_order`` walks
+    # the reparameterisations in reverse for the inverse pass, so each must
+    # sort ahead of everything it reads on its inverse.  The sorter only
+    # orders by forward-input arity (ties keep insertion order) and ignores
+    # inverse inputs, so the entries are emitted in rank order here (lower
+    # first; unranked names get 2).  Entries added later by
+    # ``add_default_reparameterisations`` (``psi``, the sky, the masses)
+    # come after all of these.  ``polarisation-phase`` reads ``psi`` and
+    # ``theta_jn``; ``detector-center-time`` and ``polarisation-ellipse`` read
+    # ``ra`` / ``dec``, and ``polarisation-ellipse`` supplies the ``theta_jn``
+    # that ``polarisation-phase`` needs, so it sits between the two.
+    # The coalescence time: bilby's GPS time or its offset from an origin.
     time_name = _time_parameter(sampling_parameters)
     if fixed_sky is not None and {"ra", "dec"} & set(sampling_parameters):
         raise ValueError("fixed_sky with 'ra' and 'dec' sampled")
@@ -2262,12 +2243,10 @@ def triangular_group_reparameterisations(
                     )
         elif name == "phase":
             if phase_coordinates in _JOINT_PHASE_COORDINATES:
-                # arg_alpha = (phase - psi), arg_beta = (phase + psi): both
-                # circular-polarisation phases on the flow axes.  Keyed by the
-                # reparameterisation name (not "phase") with an explicit
-                # ``parameters`` list, which both nessai 0.15.x and 0.16.x
-                # thread through verbatim -- keying by "phase" would make one of
-                # them append "phase" a second time.  Added after the loop.
+                # Added after the loop, keyed by the reparameterisation name
+                # (not "phase") with an explicit ``parameters`` list, which
+                # nessai threads through verbatim (keyed by "phase", some
+                # nessai versions would append "phase" a second time).
                 continue
             else:
                 # delta_phase = phase + sign(cos theta_jn) * psi
@@ -2323,7 +2302,7 @@ def triangular_group_reparameterisations(
 def _with_spin_chart(reps, spin_chart):
     """``reps`` with ``spin_chart`` on its ``effective-spin`` and
     ``precessing-spin`` entries (left out for the default, ``"effective"``,
-    so the specs stay those of a nessai-gw from before it)."""
+    so default specs carry no ``spin_chart`` key)."""
     if spin_chart != "effective":
         for spec in reps.values():
             if spec.get("reparameterisation") in ("effective-spin", "precessing-spin"):
@@ -2560,29 +2539,25 @@ def _swap_sky_triple_for_pair(prime):
 def recommended_polarisation_offset(psi):
     """Fold ``psi`` to its canonical half and report where it sits.
 
-    For the ``polarisation_offset`` seam (see
-    :class:`TriangularDetectorGroupAction`'s docstring) instead of the sky's
-    Z4 wedge: with ``polarisation_quarter``, the two candidate ``psi``
-    images of any physical point are always exactly ``pi/2`` apart (mod
-    ``pi``), so folding ``psi`` to ``[0, pi/2)`` and checking its circular
-    concentration there works exactly like the sky case, one dimension down
-    (a Z2 rather than a Z4 division of the circle -- but the fold interval is
-    the same ``pi/2``, so the formulas match with ``4 psi_f`` in place of
-    ``4 lam_f``).
+    For the ``polarisation_offset`` seam of
+    :class:`TriangularDetectorGroupAction`: with ``polarisation_quarter`` the
+    ``psi`` images of a physical point are ``pi/2`` apart (mod ``pi``), so
+    ``psi_f = psi mod pi/2`` is the folded coordinate and ``4 psi_f`` an
+    angle on the circle.  The recommended offset puts the circular mean of
+    ``psi_f`` in the middle of the fundamental interval, as far from the
+    seam as possible.
 
-    Returns a dict with ``concentration``, ``circ_mean_lambda`` (the folded
-    ``psi``'s circular mean), ``recommended_azimuth_offset`` (the recommended
-    ``polarisation_offset``), ``fraction_near_seam`` and ``n``.
+    Returns a dict with ``concentration`` (of ``4 psi_f``),
+    ``circ_mean_lambda`` (the circular mean of ``psi_f``),
+    ``recommended_azimuth_offset`` (the recommended ``polarisation_offset``),
+    ``fraction_near_seam`` (within 0.15 rad of it) and ``n``.
 
     Parameters
     ----------
     psi : array_like
-        Live-point ``psi`` values (radians) -- from a canonically-folded,
-        reasonably localised run.  Pass a single branch's own ``psi`` (e.g.
-        via ``diagonal_split_mask`` (xG_inference ``studies/nessai_gw/polarisation_branch.py``)) if
-        splitting into branches; the two branches can end up wanting
-        different offsets, exactly as they wanted different phase bases (see
-        ``fit_phase_rotation`` (xG_inference ``studies/nessai_gw/polarisation_branch.py``)).
+        Live-point ``psi`` values (radians) from a canonically folded,
+        reasonably localised run.  With the posterior split into branches,
+        pass one branch's ``psi``: branches can want different offsets.
     """
     psi = np.asarray(psi, dtype=float)
     psi_f = np.mod(psi, 0.5 * np.pi)
@@ -2659,8 +2634,7 @@ class ReferenceEpoch:
     fixed : bool, optional
         Never move (:meth:`choose` returns ``False``): the epoch stays at
         ``hours``, e.g. one chosen once from the fiducial signal's SNR
-        accumulation.  Every move changes the flow's coordinates, and a move
-        costs acceptance even with the flow warm-started.  Default ``False``.
+        accumulation.  Default ``False``.
     """
 
     #: whether the epoch never moves (class default for older pickles)
@@ -2793,8 +2767,8 @@ def _make_group_proposal_class(
                 and "psi" not in set(rep.parameters)
             ):
                 # Single ``psi_prime`` coordinate instead of the angle-pi
-                # Cartesian pair + chi(2) radius (the bare psi is only weakly
-                # constrained; the pair's free radius gives an origin cusp).
+                # Cartesian pair, whose free chi(2) radius gives an origin
+                # cusp.
                 from .reparameterisations.phase import (
                     SingleAngleReparameterisation,
                 )
@@ -2851,17 +2825,13 @@ def _make_group_proposal_class(
 
         def _realign_prime_space_action(self):
             """Realign the prime-space action and model to nessai's actual
-            prime parameter order (do not assume the reparameterisation-dict
-            order, nor the throwaway-probe order ``_prime_parameter_names``
-            predicted when ``flow_model_cls`` was built -- see that
-            function's docstring). ``get_model()`` (called both by
-            ``initialise()`` and, on every ``--reset-flow`` trigger, by
-            ``FlowModel.reset_model()``) falls back to that predicted order
-            via the ``param_names`` *class* attribute, so this must be
-            re-applied after a reset too, not just once at startup -- a
-            reset that skipped it silently reverted every model to the
-            (possibly wrong) predicted order, scrambling which physical
-            quantity landed in which prime-vector column.
+            prime parameter order, rather than the order
+            :func:`_prime_parameter_names` predicted when ``flow_model_cls``
+            was built.  ``get_model()`` (called by ``initialise()`` and by
+            ``FlowModel.reset_model()`` on every reset) falls back to the
+            predicted order via the ``param_names`` class attribute, so this
+            runs after every reset too; also points the action at the
+            reparameterisations' (possibly unpickled) sheet and ellipse.
             """
             # sheet-residual: the action reads the reparameterisation's
             # SheetPhase -- after a resume that is the unpickled, fitted one,
@@ -3071,14 +3041,13 @@ def mode_shift_kwargs(mode_shift, prime_names, gm_params, gm_kwargs):
     The sky group of a detector is a symmetry of the likelihood only at one
     instant: over a long signal the Earth turns the detector about its own
     axis, not the detector's normal, so the images of a mode are not exact
-    copies and fold onto slightly different places (Earth-rotation
-    timescales; the arrival time and sky by up to ~2 sigma at SNR ~ 500).
-    nessai's ``mode_shift`` standardises each group element's points about
-    its own centre, fitted to the live points, which stacks them again. The
+    copies and fold onto slightly different places.  nessai's
+    ``mode_shift`` standardises each group element's points about its own
+    centre, fitted to the live points, which stacks them again.  The
     rotation acts on the response, but the arrival time drags the chirp
-    mass, effective spin and tides along the inspiral's degeneracy (~1 sigma
-    at SNR ~ 400), so every coordinate is shifted but the reflected ones and
-    the curvature shear's (both folded about a fixed boundary).
+    mass, effective spin and tides along the inspiral's degeneracy, so every
+    coordinate is shifted but the reflected ones and the curvature shear's
+    (both folded about a fixed boundary).
     """
     if not mode_shift:
         return {}
@@ -3139,12 +3108,12 @@ def make_triangular_group_flow_proposal(
 
     ``base_action`` (optional): the physical-space group action to use instead
     of a :class:`TriangularDetectorGroupAction` built from ``plane_normal``
-    (which is then ignored), e.g. a
-    :class:`~nessai_gw.single_detector.SingleInterferometerGroupAction`.  It
-    must carry the same ``phase_reflection`` / ``polarisation_quarter``.
+    (which is then ignored), with the same interface.  It must carry the
+    same ``phase_reflection`` / ``polarisation_quarter``.
 
     ``reference_epoch`` (optional): a dict of :class:`ReferenceEpoch`
-    arguments (``max_hours``, and optionally ``n_grid`` and ``tolerance``).
+    arguments other than ``merger_gmst`` (``max_hours``, and optionally
+    ``n_grid``, ``tolerance``, ``hours`` and ``fixed``).
     The sky frame, the group's frame, the chirp distance's response and the
     detector-centre time's delay then refer to the Earth's orientation at an
     epoch chosen before every training, instead of the merger's.  Needs
@@ -3169,8 +3138,9 @@ def make_triangular_group_flow_proposal(
     Parameters
     ----------
     sampling_parameters : list of str
-        Every parameter nessai samples, in order.  Must contain ``ra``, ``dec``,
-        ``theta_jn``, ``psi``, ``phase`` and ``geocent_time``.
+        Every parameter nessai samples, in order.  Must contain ``ra``,
+        ``dec``, ``theta_jn`` and ``psi``; ``phase`` and the time may be
+        absent (a likelihood marginalised over them).
     reference_time : float
         Geocentric GPS time of the event.
     plane_normal : array_like
@@ -3187,11 +3157,9 @@ def make_triangular_group_flow_proposal(
     psi_single : bool, optional
         Carry ``psi`` as a single ``psi_prime`` coordinate
         (:class:`~nessai_gw.reparameterisations.phase.SingleAngleReparameterisation`)
-        instead of the ``angle-pi`` Cartesian pair + ``chi(2)`` radius.  The
-        free radius of the pair turns a well-structured ``psi`` into a
-        leptokurtic origin cusp; the single coordinate is cleaner (measured
-        ~1.4 nat lower non-Gaussianity on a v16 ET-Delta fold).  Default
-        ``True``.
+        instead of the ``angle-pi`` Cartesian pair, whose free ``chi(2)``
+        radius turns a well-measured ``psi`` into a leptokurtic origin cusp.
+        Default ``True``.
     polarisation_quarter : bool, optional
         Promote the phase sector from ``Z2`` to ``Z4`` by folding the
         ``{psi -> psi + pi/2, phase -> phase - pi/2}`` polarisation/phase
@@ -3200,29 +3168,20 @@ def make_triangular_group_flow_proposal(
         frame -- the ``{psi -> psi + pi/2}`` degeneracy is otherwise left for
         the base flow to model as a second mode.  Default ``True``.
     polarisation_offset : float, optional
-        Only used with ``polarisation_quarter``.  See
-        :class:`TriangularDetectorGroupAction`'s docstring -- the ``psi``
-        seam the canonical-point test uses (``psi mod pi < pi/2``) is
-        arbitrary, exactly like the sky's Z4 wedge boundary
-        ``azimuth_offset`` exists to move; if the run's actual ``psi``
-        posterior straddles it, points fold to different ``phase_step``
-        images and the ``(psi, phase)`` corner looks like two offset ridges
-        rather than one.  Default ``0.0``.
+        Only used with ``polarisation_quarter``: moves the ``psi`` seam of
+        the canonical-point test off the ``psi`` posterior's peak (see
+        :class:`TriangularDetectorGroupAction`).  Default ``0.0``.
     phase_coordinates : {"polarisation-phase", "arg-alpha-beta", "sheet-residual"}, optional
+        ``"polarisation-phase"`` (default): ``delta_phase = phase + sign(cos
+        theta_jn) psi`` and a separate ``psi`` coordinate.
+        ``"arg-alpha-beta"``: the two circular-polarisation phases
+        ``arg_alpha = (phase - psi)`` and ``arg_beta = (phase + psi)`` as flow
+        axes instead of ``psi`` and ``delta_phase``; the polarisation-quarter
+        Z4 still acts on them, as a weight-learned group factor.
         ``"sheet-residual"``: ``psi`` and ``phase`` minus the sky's prediction
         (``sheet_phase``), the quarter turn folded on the residual; needs
-        ``polarisation_quarter``.
-        ``"polarisation-phase"`` (default): ``delta_phase = phase + sign(cos
-        theta_jn) psi`` + a separate ``psi`` coordinate.  ``"arg-alpha-beta"``:
-        carry both circular-polarisation phases ``arg_alpha = (phase - psi)``
-        and ``arg_beta = (phase + psi)`` as flow axes instead (folds out ``psi``
-        and ``delta_phase``); on the octomodal ET BNS fold this cut base-flow
-        NLL by ~1 nat over the equivalently-grouped ``delta_phase`` block.  The
-        polarisation-quarter Z4 still acts on ``(arg_alpha, arg_beta)`` and is
-        kept as a weight-learned group factor -- keep ``polarisation_quarter``
-        as you would otherwise.  Must match the
-        ``phase_coordinates`` passed to
-        :func:`triangular_group_reparameterisations`.
+        ``polarisation_quarter``.  Must match the ``phase_coordinates``
+        passed to :func:`triangular_group_reparameterisations`.
     n_clusters_max : int
         If ``> 1``, use a *clustered* base flow built by
         ``flow_model_factory``.  Default ``1`` (off).
@@ -3234,13 +3193,9 @@ def make_triangular_group_flow_proposal(
         polarisation ellipse, so the folded posterior is still a curved sheet
         ``cos theta_jn ~ cos iota*(n)`` and the ``theta_jn`` prime coordinate
         comes out flat-topped or bimodal.  Subtracting the lock makes it a
-        single unimodal residual.  Measured on the ET-Delta v70 nested samples,
-        through the multimodal middle of the run (``-lnX`` 30-50) this takes
-        the folded ``theta_jn_prime`` excess kurtosis from about ``-1.2`` to
-        about ``0`` and the nearest-neighbour ``KL(p || Gaussian)`` of the
-        folded 11-dimensional live-point set down by 0.04-0.43 nats out of
-        1.6-4.6.  Needs a fiducial signal (typically the maximum-likelihood
-        point), so it is opt-in; ``None`` (the default) keeps ``angle-sine``.
+        single unimodal residual.  Needs a fiducial signal (typically the
+        maximum-likelihood point), so it is opt-in; ``None`` (the default)
+        keeps ``angle-sine``.
     polarisation_ellipse_coordinate : {"angle", "cos"}, optional
         Whether the residual is taken in ``theta_jn`` or in ``cos theta_jn``;
         see :class:`~nessai_gw.reparameterisations.PolarisationEllipseReparameterisation`.
@@ -3502,9 +3457,9 @@ def make_triangular_group_flow_proposal(
 # ---------------------------------------------------------------------------
 # Einstein Telescope (ET-EMR / Meuse-Rhine site) specifics
 #
-# Everything above is detector-agnostic.  The ET layer is just the two Earth-fixed
-# numbers -- the detector-plane normal and the vertex position -- plus thin
-# subclass / factory wrappers that fill them in.
+# Everything above is detector-agnostic.  The ET layer is the Earth-fixed
+# geometry (plane normal, vertex position, detector tensors) plus thin
+# subclass / factory wrappers that fill it in.
 # ---------------------------------------------------------------------------
 
 #: Geocentric position (metres, Earth-fixed frame) of the ``ET-EMR`` site,
