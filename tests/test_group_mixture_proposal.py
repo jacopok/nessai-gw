@@ -1112,10 +1112,9 @@ def _reference_epoch_proposal(tmp_path, epoch_kwargs=None):
     from nessai.model import Model
 
     from nessai_gw._effective_distance import response_R
-    from nessai_gw._geometry import geocenter_time_delay, gmst_hours_before
+    from nessai_gw._geometry import gmst_hours_before
     from nessai_gw.group_mixture import (
         ET_EMR_DETECTOR_TENSORS,
-        ET_EMR_VERTEX,
         triangular_group_reparameterisations,
     )
 

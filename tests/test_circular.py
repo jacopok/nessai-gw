@@ -11,9 +11,6 @@ from nessai_gw.group_mixture import (
     make_et_group_flow_proposal,
     triangular_group_reparameterisations,
 )
-from nessai_gw.network_group import (
-    PrimeSpacePolarisationPhaseAction,
-)
 
 PRIME = ["theta_jn_prime", "psi_prime", "delta_phase", "sky_u", "sky_v", "t_det"]
 REFERENCE_TIME = 1187008882.4
