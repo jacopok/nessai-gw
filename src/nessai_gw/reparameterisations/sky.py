@@ -15,8 +15,7 @@ _TWO_PI = 2.0 * np.pi
 class EqualAreaSky(Reparameterisation):
     r"""Two-coordinate equal-area sky map for a single-site triangular detector.
 
-    This maps ``(ra, dec)`` **directly to two coordinates**, with no auxiliary
-    radius:
+    Maps ``(ra, dec)`` to two coordinates, with no auxiliary radius:
 
     * rotate the equatorial sky unit vector into the detector frame
       (``z`` along the plane normal, GMST folded in) with the fixed ``rotation``;
@@ -32,8 +31,6 @@ class EqualAreaSky(Reparameterisation):
     ``u in [0, 1/4), v in [0, 1/2)``; the probit that turns that sub-square back
     into two standard normals is applied *after* the group fold, by
     :class:`nessai_gw.group_mixture.SkyOctantProbit` (a ``canonical_transform``).
-
-    The sky direction carries exactly its 2 physical degrees of freedom.
 
     Jacobian: ``|d(u, v) / d(ra, dec)| = cos(dec) / (4*pi)`` (a rotation
     preserves the solid-angle element).

@@ -19,21 +19,17 @@ its dominant-(2,2)-mode response, ``k0`` the loudest ("reference") detector.
 which is the dominant visible ``distance`` <-> ``inclination`` correlation
 in a single-detector (or single-site) posterior.
 
-This module supplies exactly the antenna-pattern piece.  ``Z_k = F_+,k + i
-F_x,k`` at ``psi = 0`` is evaluated with :mod:`nessai_gw._ellipse`'s
-``_complex_response`` (bilby's convention, checked against
-``Interferometer.antenna_response`` to machine precision), but on the *real*
-detector tensors (``Interferometer.detector_tensor``;
+This module supplies the antenna-pattern piece.  ``Z_k = F_+,k + i F_x,k``
+at ``psi = 0`` is evaluated with :mod:`nessai_gw._ellipse`'s
+``_complex_response`` (bilby's convention) on the *real* detector tensors
+(``Interferometer.detector_tensor``;
 :func:`nessai_gw.group_mixture.detector_tensors`,
 :data:`nessai_gw.group_mixture.ET_EMR_DETECTOR_TENSORS`), not on
-:func:`nessai_gw._ellipse.ideal_triangle_tensors`.  The idealised triangle
-fixes the detector *plane* but not the arms' in-plane orientation (``e1`` is
-the projected Earth axis, and ``azimuth_offset`` -- a fundamental-domain
-seam knob -- rotates it further).  The polarisation ellipse only uses
-rotation-invariant sums over all three sub-detectors, so it does not care, but
-``|R_k0|`` singles out one sub-detector and does: for ET-EMR the idealised
-``|R_k|`` is off by up to ~0.15 (on a typical ``|R| ~ 0.3``) at
-``azimuth_offset = 0``.
+:func:`nessai_gw._ellipse.ideal_triangle_tensors`: the idealised triangle
+fixes the detector *plane* but not the arms' in-plane orientation.  The
+polarisation ellipse only uses rotation-invariant sums over all three
+sub-detectors, but ``|R_k0|`` singles out one sub-detector and depends on
+it.
 
 ``|R_k|`` is invariant under every element of the triangular group
 (:class:`nessai_gw.group_mixture.TriangularDetectorGroupAction`: the quarter
@@ -50,11 +46,10 @@ Roulet et al. sort the detectors by SNR.  For a *network*
 (:mod:`nessai_gw.network_group`) the per-detector SNRs are known
 (``DetectorNetworkGeometry.from_interferometers`` reads
 ``meta_data["optimal_SNR"]``), so ``k0`` is simply the loudest detector.  The
-three ET-EMR sub-detectors are co-located and share one PSD (verified on the
-ET-Delta runs: the three ``power_spectral_density_array``s are
-bit-identical), so by Eq. 11 their SNR ratio at any fixed ``(d_L, M)`` is
-exactly the ratio of their ``|R_k|`` -- the PSD- and mass/distance-dependent
-factors cancel.  :func:`dominant_detector` therefore picks
+three ET-EMR sub-detectors are co-located and share one PSD, so by Eq. 11
+their SNR ratio at any fixed ``(d_L, M)`` is exactly the ratio of their
+``|R_k|`` -- the PSD- and mass/distance-dependent factors cancel.
+:func:`dominant_detector` therefore picks
 ``k0 = argmax_k |R_k|`` at a single fiducial point (the injection, or the
 maximum-likelihood point), which is equivalent to sorting by SNR without a
 matched-filter integral.
@@ -101,7 +96,8 @@ def response_R(tensors, ra, dec, psi, theta_jn, gmst):
     psi = np.asarray(psi, dtype=float)
     theta_jn = np.asarray(theta_jn, dtype=float)
     z0 = _complex_response(tensors, ra, dec, gmst)  # (..., n_det), psi=0
-    z = np.exp(-2j * psi)[..., None] * z0  # bilby convention: Z(psi) = e^{-2i psi} Z(0)
+    # bilby convention: Z(psi) = e^{-2i psi} Z(0)
+    z = np.exp(-2j * psi)[..., None] * z0
     fp, fc = z.real, z.imag
     c = np.cos(theta_jn)[..., None]
     return 0.5 * (1.0 + c**2) * fp - 1j * c * fc

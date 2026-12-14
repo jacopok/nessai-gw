@@ -44,9 +44,9 @@ def _with_spin_chart(transform, chart):
 
 
 class _SpinChartMixin:
-    """``spin_chart``: read from, and set on, the effective-spin transform
-    (so a proposal pickled before the option is in the ``effective`` chart,
-    and a resumed one can be switched)."""
+    """``spin_chart``, read from and set on the effective-spin transform
+    rather than stored: an object unpickled without the option reads as
+    ``"effective"``, and a resumed one can be switched."""
 
     @property
     def spin_chart(self):
@@ -117,7 +117,7 @@ class AlignedSpinReparameterisation(Reparameterisation):
             Reparameterisation.__init__
         ).parameters
         call = dict(parameters=parameters, prior_bounds=prior_bounds, rng=rng)
-        # ``input_parameters`` / other kwargs are only accepted by newer nessai
+        # pass on only the kwargs this nessai's Reparameterisation accepts
         if (
             input_parameters is not None
             and "input_parameters" in parent_params
@@ -249,10 +249,9 @@ class EffectiveSpinReparameterisation(_SpinChartMixin, Reparameterisation):
     second is the prior-weighted analogue of the paper's ``cumchidiff``, which
     the data barely constrain.  The prior on both is exactly ``N(0, 1)`` (no
     cusp, no hard edge), as with :class:`AlignedSpinReparameterisation`.  See
-    :mod:`nessai_gw._effective_spin` for the numerics.  The map has no
-    closed form: the forward pass costs a few quadratures per point
-    (~30 us) and the inverse a Newton iteration on them (~150 us), cheap next
-    to a waveform evaluation.
+    :mod:`nessai_gw._effective_spin` for the numerics: the map has no
+    closed form (quadratures forward, a Newton iteration on them inverse),
+    and ``tabulated`` replaces both by table lookups.
 
     Both coordinates are functions of the spins *and* the mass ratio, which is
     read from x-space on the inverse, so the mass-ratio reparameterisation
@@ -294,10 +293,8 @@ class EffectiveSpinReparameterisation(_SpinChartMixin, Reparameterisation):
         spin-orbit combination :math:`\beta = a_1 \chi_1 + a_2 \chi_2` and
         not normal under the prior, and ``chi_diff_prime`` the position
         along the line of constant beta
-        (:class:`~nessai_gw._effective_spin_table.SpinOrbitChart`).  On the
-        hardest checkpoints of 40 pop250 BNS runs it cut the likelihood
-        calls per new point by 12-15% (paired seeds, several flows), at the
-        same coverage.  Default ``"effective"``.
+        (:class:`~nessai_gw._effective_spin_table.SpinOrbitChart`).
+        Default ``"effective"``.
     """
 
     one_to_one = False
@@ -502,9 +499,7 @@ class PrecessingSpinReparameterisation(_SpinChartMixin, Reparameterisation):
       :class:`~nessai_gw.group_mixture.TriangularDetectorGroupAction`), which
       leaves ``phi_jl_angle`` unchanged, so the chart is invariant under every
       group action.  It reads ``theta_jn`` (``inclination``) from x-space, on
-      the inverse too.  Measured on the PS noorb runs' live points, a fresh
-      flow fits it ~0.5 nats better (KL to the live points) than the
-      ``cartesian`` chart (xG_inference studies/noorb_runs/proposal_benchmark.py).
+      the inverse too.  A flow fits it better than the ``cartesian`` chart.
 
     The log-Jacobian is that of the effective spins plus
     :math:`\sum_i [\log \sin \mathrm{tilt}_i - \log \ln(a_{\mathrm{max}, i} /
@@ -622,7 +617,7 @@ class PrecessingSpinReparameterisation(_SpinChartMixin, Reparameterisation):
             )
 
     def __setstate__(self, state):
-        # pickled before the cogwheel chart: the Cartesian one
+        # objects pickled without these attributes use the Cartesian chart
         state.setdefault("coordinates", "cartesian")
         state.setdefault("_inclination", "theta_jn")
         self.__dict__.update(state)

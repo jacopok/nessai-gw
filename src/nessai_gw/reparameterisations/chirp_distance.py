@@ -8,27 +8,21 @@ by ::
 with ``R_k0`` the dominant-(2,2)-mode response (Eq. 9) at a fixed reference
 ("loudest") detector ``k0``.  This strips out the amplitude scaling that
 inclination, sky position and polarisation angle impose through the antenna
-pattern -- exactly the ``luminosity_distance`` <-> ``theta_jn`` correlation
-that dominates a single-site triangular-detector posterior (``corr = 0.998``
-on the ET-Delta live points, reduced to ``0.085`` by this coordinate; see
-``xg_inference.replay_diagnostics.effective_distance_experiment``).
+pattern -- the ``luminosity_distance`` <-> ``theta_jn`` correlation that
+dominates a single-site triangular-detector posterior.
 
-The geometry (``R_k``, choosing ``k0``) lives in :mod:`nessai_gw._effective_distance`
-and is reused here unchanged; this module only wraps it as a
-:class:`~nessai.reparameterisations.Reparameterisation`.  See that module's
-docstring for why ``R_k0`` must be built on the *real* detector tensors (not
-the idealised triangle), why ``k0 = argmax_k |R_k(fiducial)|`` is the right way
-to pick the reference detector for the co-located ET-EMR sub-interferometers,
-and why the coordinate is invariant under the group actions.
+The geometry (``R_k``, the choice of ``k0``, and why the coordinate is
+invariant under the group actions) is in :mod:`nessai_gw._effective_distance`;
+this module wraps it as a
+:class:`~nessai.reparameterisations.Reparameterisation`.
 
 With ``response="network"`` the amplitude is the network's,
 ``sqrt(mean_k |R_k|**2)``, rather than the reference detector's ``|R_k0|``
 (equal weights: for detectors sharing a PSD it is the network SNR's antenna
 factor).  ``|R_k0|`` has zeros, and live points that come near them (along
-the sky ring of two separated detectors) give the chirp distance a long tail
-(skew ~6, kurtosis ~70 on 2L live points); the network's vanishes only
-where every detector's does.  Each ``|R_k|`` is group-invariant, so the
-network's is too.
+the sky ring of two separated detectors) give the chirp distance a long tail;
+the network's vanishes only where every detector's does.  Each ``|R_k|`` is
+group-invariant, so the network's is too.
 """
 
 from __future__ import annotations
@@ -54,10 +48,8 @@ class ChirpDistanceReparameterisation(Reparameterisation):
         Must be ``luminosity_distance`` (or a single-element list containing
         it).
     prior_bounds : optional
-        Accepted for registry compatibility; unused (this is a residual-style
-        map like :class:`~nessai_gw.reparameterisations.PolarisationEllipseReparameterisation`,
-        not a rescaling to a bounded prime range -- the group-mixture wrapper
-        standardises the prime coordinate regardless).
+        Passed to nessai; the map does not rescale to them (the group-mixture
+        wrapper standardises the prime coordinate).
     tensors : array_like
         ``(n_det, 3, 3)`` (or a single ``(3, 3)``) Earth-fixed detector
         tensors, e.g. :func:`nessai_gw.group_mixture.detector_tensors` or
@@ -76,8 +68,7 @@ class ChirpDistanceReparameterisation(Reparameterisation):
     k0 : int, optional
         The reference detector index directly, bypassing ``fiducial``.
     chirp_mass, theta_jn, ra, dec, psi : str, optional
-        Names of the parameters ``R_k0`` depends on (defaults match the
-        standard ``xg_inference`` parameter names).
+        Names of the parameters ``R_k0`` depends on (defaults: bilby's).
     response : {"loudest", "network"}, optional
         The amplitude the distance is divided by: the reference detector's
         ``|R_k0|`` (``"loudest"``, the default) or the network's
@@ -248,6 +239,6 @@ class ChirpDistanceReparameterisation(Reparameterisation):
         return x, x_prime, log_j + np.log(c)
 
     def __setstate__(self, state):
-        # checkpoints pickled before the network response
+        # objects pickled without ``response`` use the loudest detector
         state.setdefault("response", "loudest")
         self.__dict__.update(state)
