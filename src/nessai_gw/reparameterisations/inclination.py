@@ -34,31 +34,37 @@ class PolarisationEllipseReparameterisation(Reparameterisation):
     in between.  Neither the sheet nor the bimodality is removed by the discrete
     fold.
 
-    This reparameterisation makes the sheet an axis by subtracting the lock ::
+    This reparameterisation makes the sheet an axis by subtracting the lock;
+    with ``coordinate="angle"`` (the default) ::
 
-        theta_jn_prime = (cos(theta_jn) - cos iota*(ra, dec)) / scale
+        theta_jn_prime = (theta_jn - arccos(b cos iota*)) * 2 / (pi scale s)
 
-    with ``cos iota*`` from :class:`nessai_gw._ellipse.PolarisationEllipse`.  On
-    the ET-Delta runs the sampled ``cos theta_jn`` tracks ``cos iota*`` with a
-    correlation of 0.99, so the prime coordinate is a single unimodal residual
-    roughly six times narrower than the raw marginal, and the flow no longer has
-    to represent a curved multimodal ridge across ``theta_jn`` and the sky.
+    and with ``coordinate="cos"`` ::
+
+        theta_jn_prime = (cos(theta_jn) - b cos iota*) / (scale s)
+
+    with ``cos iota* = cos iota*(ra, dec)`` from
+    :class:`nessai_gw._ellipse.PolarisationEllipse`, ``b`` its lock slope (1
+    unless the ellipse's ``fit_lock``) and ``s`` the residual width (1
+    unless ``adaptive_width``).  The prime coordinate is then a single
+    unimodal residual, much narrower than the raw marginal, and the flow does
+    not have to represent a curved multimodal ridge across ``theta_jn`` and
+    the sky.
 
     Compatible with the group fold without any change to it.  The map is built
     on the idealised planar triangle implied by ``plane_normal``, for which a
     quarter turn of the source azimuth leaves ``cos iota*`` invariant and a
     reflection through the detector plane flips its sign -- exactly how
     ``cos theta_jn`` itself transforms.  The residual is therefore equivariant,
-    and :class:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction` keeps
-    negating the coordinate under a reflection as before.  It does need the
-    ellipse to recover ``sign(cos theta_jn)`` for the ``delta_phase``
-    coordinate, which is why the same object is handed to the proposal.
+    and :class:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction`
+    negates the coordinate under a reflection.  It does need the ellipse to
+    recover ``sign(cos theta_jn)`` for the ``delta_phase`` coordinate, which
+    is why the same object is handed to the proposal.
 
     ``ra`` and ``dec`` are held fixed by this map (the group action is what
-    transforms them), so the Jacobian is that of ``theta_jn -> cos theta_jn``
-    alone::
-
-        log |d theta_jn_prime / d theta_jn| = log sin(theta_jn) - log scale.
+    transforms them), so the log Jacobian is ``log |d theta_jn_prime /
+    d theta_jn|`` at fixed sky: the log of the gain, plus ``log
+    sin(theta_jn)`` for ``"cos"``.
 
     Requires ``ra`` and ``dec`` on both the forward and the inverse pass.
 
@@ -95,23 +101,18 @@ class PolarisationEllipseReparameterisation(Reparameterisation):
         flow-facing coordinate is homoskedastic.  The plain residual is centred
         but fans out towards the eight face-on points (there ``cos iota*`` is a
         steep function of ``n``); ``s`` is refit from the live points on every
-        :meth:`update`, ``(w0, w1)`` stored on the shared ellipse so the group
-        action reads the same width.  Default ``False`` (constant width, the
-        original coordinate).  Measured on the ET-Delta v70/v96 folds it roughly
-        doubles the mid-run non-Gaussianity reduction of the plain lock.
+        :meth:`update`, and stored on the shared ellipse so the group action
+        reads the same width.  Default ``False`` (unit width).
     width_bins : int, optional
         Number of ``|cos iota*|`` quantile bins for the width fit (default 10).
     width_min_points : int, optional
         Below this many finite live points :meth:`update` leaves the width
-        unchanged (default 400).
+        and the lock slope unchanged (default 400).
     width_min_corr : float, optional
-        :meth:`update` only fits a width when ``corr(|cos iota*|, |residual|)``
-        is at least this (default 0.15); below it -- early in a run, before the
-        sheet has locked, when the residual is prior-wide everywhere -- the
-        width is a constant (no fan, so a monotone ``s`` cannot anti-whiten)
-        at the residual's robust spread, capped at 1: ~1 early in a run, and
-        no jump in the coordinate's scale when the fan's correlation dips late
-        in one.
+        :meth:`update` only fits a sky-dependent width when
+        ``corr(|cos iota*|, |residual|)`` is at least this (default 0.15);
+        below it the width is the residual's constant robust spread, capped
+        at 1.
     prior : optional
         Accepted for registry compatibility and ignored.
     """
@@ -259,21 +260,21 @@ class PolarisationEllipseReparameterisation(Reparameterisation):
         return x, x_prime, log_j - log_gain
 
     def update(self, x, x_prime=None):
-        """Refit the residual width ``s(|cos iota*|)`` from the live points.
+        """Refit the lock slope (with the ellipse's ``fit_lock``) and the
+        residual width ``s(|cos iota*|)`` (with ``adaptive_width``) from the
+        live points.
 
-        No-op unless ``adaptive_width``.  The residual is centred by the lock but
-        its spread fans out towards the face-on points once the sheet is locked;
-        this fits ``s(a)**2 = w0**2 + (w1 a)**2`` (a monotone, non-negative
-        inductive bias for the fan) to the robust per-bin width and stores it as
-        knots on the shared ellipse, which the group action then reads.
+        The residual is centred by the lock but its spread fans out towards
+        the face-on points once the sheet is locked; this fits
+        ``s(a)**2 = w0**2 + (w1 a)**2`` (monotone and non-negative) to the
+        robust per-bin width and stores it as knots on the shared ellipse,
+        which the group action then reads.
 
-        Guarded two ways so it does nothing before the fan exists (early in a
-        run the residual is prior-wide *everywhere* and a monotone ``s`` would
-        mildly anti-whiten it): it needs ``width_min_points`` finite points and
-        a correlation of at least ``width_min_corr`` between ``|cos iota*|`` and
-        ``|residual|``.  Below that the width is the constant robust spread of
-        the residual (capped at ``1``), so the coordinate's scale stays
-        continuous across the switch.
+        Nothing is refitted below ``width_min_points`` finite points.  Below a
+        correlation of ``width_min_corr`` between ``|cos iota*|`` and
+        ``|residual|`` there is no fan yet (early in a run the residual is
+        prior-wide everywhere, and a monotone ``s`` would anti-whiten it), and
+        the width is the constant robust spread of the residual, capped at 1.
         """
         fit_lock = bool(getattr(self.ellipse, "fit_lock", False))
         if not (self.adaptive_width or fit_lock):
@@ -290,11 +291,10 @@ class PolarisationEllipseReparameterisation(Reparameterisation):
             # sign(cos theta_jn) keeps it odd under the reflection), clipped to
             # [0, 1].  A thin sheet gives ~1; no lock (near face-on, or Earth
             # rotation breaking the frozen-sky degeneracy) gives ~0, i.e. back
-            # to plain cos theta_jn.  Through the origin because the centre is
-            # b cos iota*, a line through the origin: a slope fitted with a free
-            # intercept is the sheet's *local* slope, which on a live set
-            # narrow in |cos iota*| (late in a run) differs from the ratio and
-            # moves the centre off the sheet by several residual widths.
+            # to plain cos theta_jn.  Through the origin because the centre
+            # b cos iota* is a line through the origin: with a free intercept
+            # the fit would give the sheet's *local* slope, which on a live
+            # set narrow in |cos iota*| moves the centre off the sheet.
             c = np.cos(theta[finite])
             xs = np.clip(cos_iota, -1.0, 1.0) * np.sign(c)
             ss = float(np.mean(xs * xs))

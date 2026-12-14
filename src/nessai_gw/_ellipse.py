@@ -25,9 +25,9 @@ sense for a fiducial response pattern ``a_0`` gives
 
     cos iota*(n) = (sqrt|alpha| - sqrt|beta|) / (sqrt|alpha| + sqrt|beta|),
 
-a smooth function of ``n`` alone.  On the ET-Delta runs the posterior samples
-track it with a correlation of 0.99, and subtracting it turns a strongly
-bimodal ``cos theta_jn`` marginal into a single unimodal bump.  That is what
+a smooth function of ``n`` alone.  The posterior samples track it closely,
+and subtracting it turns a strongly bimodal ``cos theta_jn`` marginal into a
+single unimodal bump.  That is what
 :class:`nessai_gw.reparameterisations.PolarisationEllipseReparameterisation`
 does with it.
 
@@ -47,8 +47,14 @@ That is deliberate: with the idealised tensors
 both to machine precision, so the residual coordinate
 ``cos theta_jn - cos iota*(n)`` transforms under the group exactly as
 ``cos theta_jn`` itself does and the fold needs no modification.  With the real
-ET-EMR tensors those identities hold only to ~1e-3, and the accuracy against
-the samples is indistinguishable.
+ET-EMR tensors those identities hold only to ~1e-3, and the map fits the
+samples no better.
+
+The module also holds the ``(psi, phase)`` predictions of the residual phase
+coordinates (:class:`SheetPhase`, :class:`ObservedPhase`,
+:class:`ResponseFit`) and the sharing of these fitted objects between a
+proposal's reparameterisations and its group action across deep copies
+(:func:`shared_deepcopy`, :func:`shared_state`).
 """
 
 from __future__ import annotations
@@ -66,7 +72,6 @@ _TWO_PI = 2.0 * np.pi
 #: complex dimension.  ``cos iota*`` tends to zero there continuously, so the
 #: floor only stops the division blowing up on that measure-zero circle.
 _MIN_CONDITION = 1e-9
-
 
 
 #: Key of a deep-copy ``memo`` that asks the shared instances (the classes in
@@ -89,6 +94,7 @@ def shared_deepcopy(obj, memo):
     memo[id(obj)] = new
     new.__dict__.update(deepcopy(obj.__dict__, memo))
     return new
+
 
 def detector_frame_basis(plane_normal, azimuth_offset: float = 0.0):
     """Orthonormal Earth-fixed basis ``[e1, e2, e3]`` with ``e3`` the normal.
@@ -170,12 +176,11 @@ class PolarisationEllipse:
     """
 
     def __deepcopy__(self, memo):
-        # The ellipse is a stateless geometric map plus a *deliberately shared*
-        # mutable residual width: the reparameterisation fits it and the group
-        # action reads it, and nessai deep-copies reparameterisation specs
-        # (nessai.reparameterisations.utils).  Sharing one instance is the
-        # point, so a deep copy returns self -- unless it asks for
-        # independent copies (see :data:`INDEPENDENT_COPY`).
+        # The fitted state (fiducial, lock slope, residual width) is shared:
+        # the reparameterisation fits it and the group action reads it, and
+        # nessai deep-copies reparameterisation specs
+        # (nessai.reparameterisations.utils).  So a deep copy returns self,
+        # unless it asks for independent copies (see INDEPENDENT_COPY).
         return shared_deepcopy(self, memo)
 
     def __init__(self, plane_normal, reference_time, fiducial,
@@ -239,21 +244,18 @@ class PolarisationEllipse:
     # Heteroskedastic residual width.
     #
     # The residual ``cos theta_jn - cos iota*(n)`` is centred on zero but its
-    # spread is *not* constant over the sky: it is tight where ``|cos iota*|``
-    # is small (the plateau / diffuse mode) and fans out towards the eight
-    # face-on points, because there ``cos iota*`` is a steep function of ``n``
-    # and a given sky spread maps to a wide ``cos theta_jn`` spread.  Left in,
-    # that fan is what keeps the flow-facing coordinate non-Gaussian even after
-    # the lock is subtracted.
+    # spread is tight where ``|cos iota*|`` is small (the plateau) and fans
+    # out towards the eight face-on points, where ``cos iota*`` is a steep
+    # function of ``n`` and a given sky spread maps to a wide
+    # ``cos theta_jn`` spread.
     #
-    # :class:`nessai_gw.reparameterisations.PolarisationEllipseReparameterisation`
-    # with ``adaptive_width=True`` divides the residual by ``s(a)``,
-    # ``a = |cos iota*(n)|``, refitting it from the live points on every
-    # training round (its ``update``) as ``s(a) = sqrt(w0**2 + (w1 a)**2)``
-    # sampled onto the knots below.  The knots live here, on the shared ellipse,
-    # so :class:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction` --
-    # handed the same instance -- reads the current width when it reconstructs
-    # ``sign(cos theta_jn)`` for ``delta_phase`` (hence :meth:`__deepcopy__`).
+    # PolarisationEllipseReparameterisation with ``adaptive_width=True``
+    # divides the residual by ``s(a)``, ``a = |cos iota*(n)|``, refitted from
+    # the live points in its ``update`` as ``s(a) = sqrt(w0**2 + (w1 a)**2)``
+    # and sampled onto the knots below.  The knots live on the shared
+    # ellipse, so PrimeSpaceTriangularGroupAction, handed the same instance,
+    # reads the current width when it reconstructs ``sign(cos theta_jn)`` for
+    # ``delta_phase`` (hence :meth:`__deepcopy__`).
     #: Knots of the piecewise-linear width ``s(a)`` in ``a = |cos iota*(n)|``,
     #: linearly interpolated and clamped to the end knots outside the range.
     #: The default -- two knots at height 1 -- is a constant unit width, i.e.
@@ -269,6 +271,7 @@ class PolarisationEllipse:
     fit_lock = False
 
     def set_lock_slope(self, b):
+        """Set :attr:`lock_slope`, clipped to ``[0, 1]``."""
         self.lock_slope = float(np.clip(b, 0.0, 1.0))
 
     def lock_centre(self, cos_iota):
@@ -276,8 +279,8 @@ class PolarisationEllipse:
         return self.lock_slope * cos_iota
 
     def set_width(self, knots_a, knots_s):
-        """Set the width knots (see the class notes).  ``knots_a`` must be
-        sorted ascending; ``knots_s`` is floored at a small positive value."""
+        """Set the knots of the width ``s(a)``.  ``knots_a`` must be sorted
+        ascending; ``knots_s`` is floored at ``1e-4``."""
         a = np.asarray(knots_a, dtype=float)
         sv = np.maximum(np.asarray(knots_s, dtype=float), 1e-4)
         if a.ndim != 1 or a.shape != sv.shape or a.size < 2:
@@ -503,8 +506,7 @@ class ObservedPhase:
     constant: ``delta_phase`` with the sky's (and the inclination's) share of
     the observed phase taken out, from the standard parameters alone.
     ``sign`` (the phase convention), whether it flips with ``s``
-    (``hemisphere``: ``sign s h``; the 2L runs' live points prefer it, the
-    triangle's a fixed sign) and ``delta_k`` are fitted by :meth:`refit`,
+    (``hemisphere``: ``sign s h``) and ``delta_k`` are fitted by :meth:`refit`,
     which also moves the principal-value cut of ``h`` away from the points
     (``branch``).  Either way ``sign h`` is unchanged by the quarter turn.
 
@@ -737,7 +739,7 @@ class ResponseFit:
         gram = np.einsum("nki,nkj->nij", np.conj(a), a)
         # singular where the two helicities' responses are parallel (the
         # triangle's plane, the 2L sky where Z_1 conj(Z_2) is real): floored,
-        # as SheetPhase's determinant
+        # as the determinant in PolarisationEllipse.coefficients
         gram = gram + _GRAM_FLOOR * np.trace(gram, axis1=-2, axis2=-1).real[:, None, None] * np.eye(2)
         rhs = np.einsum("nki,k->ni", np.conj(a), self.data)
         v = np.linalg.solve(gram, rhs[..., None])[..., 0]
@@ -918,9 +920,12 @@ SHARED = (PolarisationEllipse, SheetPhase, ObservedPhase, ResponseFit)
 
 
 def shared_state(holders):
-    """The shared instances among the attributes of ``holders`` (and of those
-    instances), each with a copy of its attributes: a deep copy of a holder
-    does not keep what a later fit changes in them."""
+    """Snapshot of the shared instances reachable from the attributes of
+    ``holders``: a list of ``(instance, deep copy of its attributes)``.
+
+    A deep copy of a holder returns the shared instances themselves, so it
+    does not keep their state against a later refit; this does, for
+    :func:`restore_shared_state`."""
     found, stack = {}, list(holders)
     while stack:
         for v in vars(stack.pop()).values():

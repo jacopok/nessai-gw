@@ -108,17 +108,14 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
     Dropping the pair removes the ``chi(2)`` auxiliary radius: with a
     well-measured ``delta_phase`` the pair's free radius turns the flow-facing
     marginal into a leptokurtic scale mixture (a radial "cusp" at the origin)
-    that the single group-mixture base flow fits poorly -- offline ``v9``
-    inspection measured ``delta_phase_x`` excess kurtosis ~+0.9 with ~12 % of
-    the mass at radius < 0.5.  The single coordinate is instead a clean unimodal
-    (or, for the 8-element group, ``pi``-periodic bimodal) bump.
+    that the base flow fits poorly.  The single coordinate is instead a
+    unimodal (or, for the 8-element group, ``pi``-periodic bimodal) bump.
 
     The coordinate is *not* wrapped for the flow -- it is a bounded ``[-1, 1)``
-    linear coordinate -- but with the ``beta_f >= 0`` fold the canonical
-    ``delta_phase`` sits well inside ``(0, 2*pi)`` (folded circular
-    concentration ~0.9, mode ~1.9 rad) so the ``0`` / ``2*pi`` seam is a
-    non-issue.  :class:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction`
-    still wraps modulo the period in prime space.
+    linear coordinate, which relies on the folded ``delta_phase`` lying away
+    from the ``0`` / ``2*pi`` seam.
+    :class:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction` wraps it
+    modulo the period in prime space.
 
     The map ``phase -> delta_phase_prime`` has constant Jacobian
     ``|d delta_phase_prime / d phase| = scale / pi`` (``psi`` / ``theta_jn`` are
@@ -145,6 +142,14 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
         (:class:`nessai_gw.group_mixture.ETTriangleGroupAction` with
         ``phase_reflection=True``), which folds ``phase <-> phase + pi`` while
         this coordinate stays a clean bijection.
+    observed : ObservedPhase or ResponseFit, optional
+        From :mod:`nessai_gw._ellipse`.  Its ``term`` (the share of the
+        observed phase that the sky and orientation predict) is added to
+        ``delta_phase``, and a ``ResponseFit``'s ``psi_star`` sets where
+        ``psi`` wraps.  Only for a group that acts on ``psi`` and ``phase``
+        alone (the network's quarter turn, which leaves the term unchanged);
+        the triangle's sky elements need
+        :class:`SheetResidualReparameterisation`.  Needs ``ra`` and ``dec``.
     waveform_phase : callable or str, optional
         ``f(params, frequencies) -> phi_22`` of shape
         ``(N, len(frequencies))``, the (unwrapped) phase of the waveform's 22
@@ -193,9 +198,7 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
     the masses, spins or tides changes the phase accumulated between that
     band and the merger, and ``phase`` moves to compensate -- by tens of
     radians across a high-SNR posterior, which winds ``delta_phase`` into a
-    helix around the intrinsic parameters that the flow cannot follow (on
-    the ET-2L v6 live points the circular concentration ``R`` of
-    ``delta_phase`` is 0.02; with the offset below it is 0.57).  With
+    helix around the intrinsic parameters that the flow cannot follow.  With
     ``waveform_phase`` the coordinate is ::
 
         delta_phase = phase + sign(cos theta_jn) * psi + a(theta) / 2
@@ -265,11 +268,8 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
         # psi and theta_jn are needed both to build delta_phase (forward) and to
         # recover phase (inverse).
         self.requires = ["psi", "theta_jn"]
-        #: an ObservedPhase whose ``sign h`` is added to delta_phase: the
-        #: phase the detectors observe taken out (only where the group acts on
-        #: psi and phase alone, as the network's quarter turn, which leaves
-        #: ``h`` unchanged; the triangle's sky elements need the residual
-        #: path, SheetResidualReparameterisation)
+        #: ObservedPhase or ResponseFit whose ``term`` is added to
+        #: delta_phase (see ``observed`` in the class docstring)
         self._observed = observed
         if observed is not None:
             self.requires += ["ra", "dec"]
@@ -567,7 +567,7 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
         return state
 
     def __setstate__(self, state):
-        # checkpoints pickled before the reference-frequency phase existed
+        # defaults for attributes missing from older checkpoints
         for key, value in (
             ("_waveform_phase", None), ("_waveform_phase_fn", None),
             ("frequency_range", (8.0, 300.0)), ("_correction_degree", 4),
@@ -596,14 +596,9 @@ class ArgAlphaBetaReparameterisation(Reparameterisation):
         arg(alpha) = 2 phi_c - 2 psi ,      arg(beta) = 2 phi_c + 2 psi .
 
     Half of each -- ``(phase - psi)`` and ``(phase + psi)`` -- is a tight ridge
-    coordinate (folded circular std ~0.4-0.75 rad on the octomodal ET BNS
-    posterior, vs ~2.5 rad for ``delta_phase = phase + sign(cos theta_jn) psi``
-    and ~2.3 rad for bare ``psi``).  Putting *both* circular-polarisation phases
-    on the flow axes (rather than ``delta_phase`` + a separate broad ``psi``)
-    aligns the coordinate grid with the likelihood ridge -- a flow-fit study on
-    the folded octomodal posterior cut NLL by ~1 nat relative to the
-    equivalently-folded ``(psi, delta_phase)`` block, with ``(psi, phi_c)`` on
-    the axes ("Poincare" chart) giving no gain.
+    coordinate.  Putting *both* circular-polarisation phases on the flow axes
+    (rather than ``delta_phase`` + a separate broad ``psi``) aligns the
+    coordinate grid with the likelihood ridge.
 
     This reparameterisation replaces **both** the ``psi`` (``angle-pi`` /
     ``SingleAngle``) and ``phase`` (``polarisation-phase``) flow coordinates with
@@ -705,10 +700,14 @@ class ArgAlphaBetaReparameterisation(Reparameterisation):
 class SheetResidualReparameterisation(Reparameterisation):
     r"""``psi`` and ``phase`` minus what the sky position predicts.
 
-    With ``r_psi = (psi - psi*(n)) mod pi`` and ``r_phase = phase - phase*(n)``::
+    With ``r_psi = (psi - psi*(n)) mod pi`` and
+    ``r_phase = phase - phase*(n)``, ``(psi*, phase*)`` from a shared
+    :class:`~nessai_gw._ellipse.SheetPhase` (or an orientation-dependent
+    stand-in, ``ObservedPhase`` / ``ResponseFit``, whose ``phase*`` also
+    depends on ``theta_jn`` and ``psi``)::
 
-        psi_res   = r_psi * 2/pi - 1                     in [-1, 1)
-        delta_phase_res = ((r_psi + r_phase) mod 2 pi) / pi - 1 in [-1, 1)
+        psi_res         = r_psi * 2/pi - 1                       in [-1, 1)
+        delta_phase_res = ((r_psi + r_phase) mod 2 pi) / pi - 1  in [-1, 1)
 
     The second is the residual of ``psi + phase`` (as ``delta_phase`` is
     ``phase + psi`` for the face-on branch): the polarisation/phase quarter
@@ -716,14 +715,13 @@ class SheetResidualReparameterisation(Reparameterisation):
     cell ``[-1, 0)^2`` has straight gluings, a product torus that
     ``circular_psi_phase`` can map to two independent circles.
 
-    with ``(psi*, phase*)`` from a shared
-    :class:`~nessai_gw._ellipse.SheetPhase`.  At fixed sky this is a shift
-    of the ``(psi, phase)`` torus, so the Jacobian is the constant of the
-    rescaling.  On the edge-on sheet of a triangular detector ``psi`` and
-    ``phase`` are functions of the sky that wind about the face-on points;
-    the residual removes them.  The prediction is defined only up to the
-    polarisation/phase quarter turn, so this is meant for the triangle
-    group proposal with ``polarisation_quarter`` (see :class:`SheetPhase`).
+    At fixed sky this is a shift of the ``(psi, phase)`` torus, so the
+    Jacobian is the constant of the rescaling.  On the edge-on sheet of a
+    triangular detector ``psi`` and ``phase`` are functions of the sky that
+    wind about the face-on points; the residual removes them.  The
+    prediction is defined only up to the polarisation/phase quarter turn, so
+    this is meant for a group proposal with ``polarisation_quarter`` (see
+    :class:`~nessai_gw._ellipse.SheetPhase`).
 
     :meth:`update` refits the prediction's fiducial and centring to the
     live points (:meth:`SheetPhase.refit`).
@@ -823,7 +821,7 @@ class SheetResidualReparameterisation(Reparameterisation):
                     list(self.inverse_input_parameters or []) + self.requires
                 )
             )
-        # (2 / pi) * (1 / pi)
+        # log Jacobian: psi_res scales by 2 / pi, delta_phase_res by 1 / pi
         self._log_j = float(np.log(2.0) - 2.0 * np.log(np.pi))
 
     def _add_phase_ref_requires(self):
@@ -899,52 +897,28 @@ class SheetResidualReparameterisation(Reparameterisation):
 
 
 class FittedPhaseRotation(Reparameterisation):
-    r"""A fitted, branch-local rotation of ``(psi, phase)`` -- decorrelates
-    what :class:`ArgAlphaBetaReparameterisation`'s fixed 45-degree shear and
-    the identity (plain ``psi``, ``phase``) both leave correlated.
+    r"""A fitted rotation of ``(psi, phase)`` about a fitted centre, for one
+    branch of the posterior.
 
-    Neither of the two "natural" bases is generically the right one: the
-    correlation between the flow-facing coordinates ``ArgAlphaBetaReparameterisation``
-    builds is set by the *local* ratio ``c_-/c_+ = ((1-cos iota)/(1+cos
-    iota))**2``, which is small near circular polarisation and of order 1
-    near the plateau -- so the 45-degree shear undershoots the right angle
-    for one regime and overshoots it for the other, and plain ``(psi,
-    phase)`` (a 0-degree "rotation") fares no better.  Measured on the
-    ET-Delta v70 plateau/clump split
-    (``fit_distance_floor_split`` (xG_inference ``studies/nessai_gw/polarisation_branch.py``)): raw
-    ``corr(psi, phase)`` is -0.55 (plateau) and +0.76 (clump); a fixed
-    45-degree shear leaves correlations of 0.59 and 0.86 respectively.  The
-    angle that actually diagonalises each branch's covariance
-    (``fit_phase_rotation`` (xG_inference ``studies/nessai_gw/polarisation_branch.py``)) is 111
-    degrees for the plateau and 73 degrees for the clump -- neither the 0
-    nor the 45 built into the other two options, and different from each
-    other, which is why one fixed choice cannot serve both branches.
-
-    This applies that fitted rotation directly, about a fitted centre ::
+    The correlation of ``(psi, phase)`` is set by the *local* ratio
+    ``c_-/c_+ = ((1-cos iota)/(1+cos iota))**2``, which is small near
+    circular polarisation and of order 1 near the plateau, so neither the
+    identity (plain ``psi``, ``phase``) nor
+    :class:`ArgAlphaBetaReparameterisation`'s fixed 45-degree shear
+    decorrelates every branch.  This applies a rotation fitted to one
+    branch's covariance ::
 
         p1 = (phase - phase0) cos(angle) - (psi - psi0) sin(angle)
         p2 = (phase - phase0) sin(angle) + (psi - psi0) cos(angle)
 
-    A pure rotation (plus a constant shift) has unit Jacobian determinant, so
+    A rotation plus a constant shift has unit Jacobian determinant, so
     ``log_j`` is unchanged.  Unlike :class:`ArgAlphaBetaReparameterisation`
     and :class:`SingleAngleReparameterisation`, ``p1``/``p2`` are **not**
-    wrapped to a period -- ``angle``, ``psi0``, ``phase0`` are fit once from a
-    single branch's own live points (via
-    ``fit_phase_rotation`` (xG_inference ``studies/nessai_gw/polarisation_branch.py``)), whose
-    ``(psi, phase)`` occupy a bounded sub-region that does not itself wrap, so
-    there is nothing to fold.  This is a *branch-local* coordinate: it is
-    only meaningful for live points already restricted to the branch it was
-    fit on (see the plateau/clump split), not as a global replacement for
-    ``ArgAlphaBetaReparameterisation``.
-
-    Diagonalising the covariance does **not** remove every feature of the
-    ``(psi, phase)`` corner: on both branches the rotated coordinates still
-    show two parallel, offset ridges rather than one blob (a real, roughly
-    ``phase -> phase + pi/2``-shaped discrete near-degeneracy this
-    reparameterisation was not built to fold) -- see the module docstring of
-    xG_inference ``studies/nessai_gw/polarisation_branch.py``. Rotating removes the *correlation*
-    a suboptimal linear basis introduces; it does not fold an additional
-    discrete symmetry, which is a different problem.
+    wrapped to a period: the coordinate is only meaningful for live points
+    restricted to the branch it was fitted on, whose ``(psi, phase)`` occupy
+    a bounded sub-region that does not wrap.  It removes a correlation; it
+    does not fold any discrete near-degeneracy (such as
+    ``phase -> phase + pi/2``).
 
     Parameters
     ----------
@@ -953,11 +927,10 @@ class FittedPhaseRotation(Reparameterisation):
     prior_bounds : list or dict, optional
         Unused.
     angle : float
-        Rotation angle in radians, e.g. from
-        ``fit_phase_rotation`` (xG_inference ``studies/nessai_gw/polarisation_branch.py``).
+        Rotation angle in radians (e.g. the one that diagonalises the
+        branch's ``(psi, phase)`` covariance).
     psi0, phase0 : float
-        Centre the rotation is taken about (typically each branch's own
-        mean).
+        Centre the rotation is taken about (typically the branch's mean).
     prior : optional
         Accepted for registry compatibility and ignored.
     """
