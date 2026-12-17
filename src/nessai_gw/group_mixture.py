@@ -409,6 +409,26 @@ class TriangularDetectorGroupAction:
         Whether ``phase`` is a coordinate.  ``False`` for a likelihood
         marginalised over the phase: the quarter turn then acts on ``psi``
         alone and ``phase_reflection`` is dropped.  Default ``True``.
+    exchange : bool, optional
+        Also fold the sky--inclination exchange ``E`` (doubling the group):
+        ``(cos vartheta, cos theta_jn, lambda, psi_d) -> (cos theta_jn, cos
+        vartheta, lambda - delta, psi_d)``, ``cos vartheta = sin beta`` the
+        sky's component along the plane normal, ``lambda`` / ``psi_d`` the
+        detector-frame azimuth and polarisation angle and ``delta =
+        arg(M3 + M4 exp(4 i psi_d)) / 2 - psi_d`` with ``M3 = (1 - s)**2 (1 +
+        c)**2``, ``M4 = (1 + s)**2 (1 - c)**2``.  Exact for the (2, 2) mode
+        of a frozen planar triangle with the phase marginalised (the phase
+        would move by ``delta``), unit Jacobian in ``(ra, sin_dec,
+        cos_theta_jn, psi)``.  ``E`` normalises the group (it is not in its
+        centre) and squares into it, so mode ``m`` is the element ``h E**e``
+        with ``e = m // 8 % 2`` and ``h`` the group element of index ``m % 8
+        + 8 * (m // 16)``; the fundamental domain adds ``cos vartheta >=
+        |cos theta_jn|`` (``exchange_side="plateau"``) or ``<=``
+        (``"clump"``).  Needs ``phase=False``.  Default ``False``.
+    exchange_side : {"plateau", "clump"}, optional
+        Which side of the diagonal ``|cos vartheta| = |cos theta_jn|`` is
+        canonical.  Default ``"plateau"`` (near the plane normal, where the
+        polarisation ellipse's lock is flat).
     """
 
     parameters = TRIANGULAR_DETECTOR_PARAMETERS
@@ -424,11 +444,23 @@ class TriangularDetectorGroupAction:
         polarisation_quarter=False,
         polarisation_offset=0.0,
         phase=True,
+        exchange=False,
+        exchange_side="plateau",
     ):
         self.reference_time = float(reference_time)
         #: Whether the orbital phase is a coordinate (see the class
         #: docstring).
         self.phase = bool(phase)
+        #: Fold the sky--inclination exchange too (see the class docstring).
+        self.exchange = bool(exchange)
+        if exchange_side not in ("plateau", "clump"):
+            raise ValueError(
+                f"exchange_side must be 'plateau' or 'clump', got {exchange_side!r}")
+        self.exchange_side = exchange_side
+        if self.exchange and self.phase:
+            raise NotImplementedError(
+                "the sky--inclination exchange is implemented for a likelihood "
+                "marginalised over the phase only (it moves the phase by delta)")
         #: Moves the psi seam ``in_fundamental_domain`` uses to pick the
         #: canonical ``phase_step`` image; see the class docstring.
         self.polarisation_offset = float(polarisation_offset)
@@ -455,6 +487,8 @@ class TriangularDetectorGroupAction:
             if self.phase_reflection
             else TRIANGULAR_DETECTOR_GROUP_SIZE
         )
+        if self.exchange:
+            self.group_size = 2 * self.group_size
         self.plane_normal = np.asarray(plane_normal, dtype=float)
         self._basis_np = _detector_frame_basis(
             self.plane_normal, self.azimuth_offset
@@ -549,6 +583,25 @@ class TriangularDetectorGroupAction:
 
     # -- group action -------------------------------------------------
 
+    def _split_exchange(self, modes: torch.Tensor):
+        """``(g, e)``: the index ``g`` of the group element ``h`` in the
+        layout without the exchange (``m % 8 + 8 * (m // 16)``) and the
+        exchange bit ``e = m // 8 % 2`` of the element ``h E**e``.  Without
+        the exchange, ``(modes, None)``."""
+        if not self.exchange:
+            return modes, None
+        e = torch.remainder(torch.div(modes, 8, rounding_mode="floor"), 2) == 1
+        g = torch.remainder(modes, 8) + 8 * torch.div(
+            modes, 16, rounding_mode="floor")
+        return g, e
+
+    def _join_exchange(self, g: torch.Tensor, e) -> torch.Tensor:
+        """Inverse of :meth:`_split_exchange`."""
+        if not self.exchange:
+            return g
+        hi = torch.div(g, 8, rounding_mode="floor")
+        return torch.remainder(g, 8) + 8 * e.to(g.dtype) + 16 * hi
+
     def _decode(self, modes: torch.Tensor):
         """Split a mode index into ``(k, reflected, phase_step)``.
 
@@ -558,8 +611,13 @@ class TriangularDetectorGroupAction:
         with ``polarisation_quarter``, the int ``step = modes // 8`` of the
         quarter turn ``{psi -> psi + step*pi/2, phase -> phase - step*pi/2}``
         (``0..3``, ``step = 2`` being the ``phase -> phase + pi`` flip;
-        ``0..1`` without the phase).
+        ``0..1`` without the phase).  With the exchange, those of the group
+        part ``h`` of ``h E**e``.
         """
+        return self._decode_g(self._split_exchange(modes)[0])
+
+    def _decode_g(self, modes: torch.Tensor):
+        """:meth:`_decode` of an index in the layout without the exchange."""
         k = torch.remainder(modes, 4).to(torch.float64)
         reflected = (
             torch.remainder(torch.div(modes, 4, rounding_mode="floor"), 2) == 1
@@ -570,7 +628,14 @@ class TriangularDetectorGroupAction:
         return k, reflected, step == 1
 
     def _invert_modes(self, modes: torch.Tensor) -> torch.Tensor:
-        """Index of the inverse element (the group is abelian)."""
+        """Index of the inverse element (the group is abelian).  With the
+        exchange, the index of ``h**-1 E**e``: the group part inverted, the
+        exchange bit kept (what :meth:`decode_modes` of an inverse needs;
+        the element applied for ``inverse=True`` is ``E**-e h**-1``)."""
+        modes, e = self._split_exchange(modes)
+        return self._join_exchange(self._invert_g(modes), e)
+
+    def _invert_g(self, modes: torch.Tensor) -> torch.Tensor:
         k = torch.remainder(modes, 4)
         refl = torch.remainder(torch.div(modes, 4, rounding_mode="floor"), 2)
         pf = torch.div(modes, 8, rounding_mode="floor")
@@ -606,14 +671,83 @@ class TriangularDetectorGroupAction:
         reflected)`` and ``(k=2, not reflected)``), and a product of the two
         marginals would put half the weight on empty modes.
         """
+        # with the exchange the sky factor also carries the exchange bit:
+        # ``E`` does not commute with the quarter turn of the sky, so the
+        # sky modes and the exchange do not depopulate as a product either
+        sky = 16 if self.exchange else 8
         if self.polarisation_quarter:
-            return [8, self._quarter_steps]
+            return [sky, self._quarter_steps]
         if self.phase_reflection:
-            return [8, 2]
-        return [8]
+            return [sky, 2]
+        return [sky]
+
+    @staticmethod
+    def exchange_shift(s, c, psi_f):
+        """``delta(s, c, psi_d)`` of the sky--inclination exchange (class
+        docstring): ``arg(M3 + M4 exp(4 i psi_d)) / 2 - psi_d``, evaluated
+        as ``arg(M3 exp(-2 i psi_d) + M4 exp(2 i psi_d)) / 2`` (the same mod
+        ``pi``, a group element), a function of ``psi_d`` mod ``pi`` alone,
+        so that a point and its image, whose ``psi_d`` agree only mod ``pi``,
+        get the same branch."""
+        m3 = ((1.0 - s) * (1.0 + c)) ** 2
+        m4 = ((1.0 + s) * (1.0 - c)) ** 2
+        two = 2.0 * psi_f
+        return 0.5 * torch.atan2((m4 - m3) * torch.sin(two),
+                                 (m3 + m4) * torch.cos(two))
+
+    def _exchange(self, point_dict, e, inverse=False):
+        """``E`` (``inverse``: ``E**-1``) on the rows where ``e``: swaps
+        ``cos vartheta`` and ``cos theta_jn`` and moves the azimuth by
+        ``-delta`` (``E**-1``: ``+delta`` of the swapped point) at fixed
+        detector-frame polarisation angle."""
+        if not bool(e.any()):
+            return point_dict
+        ra = point_dict["ra"]
+        sin_dec = point_dict["sin_dec"]
+        psi = point_dict["psi"]
+        c = torch.clamp(point_dict["cos_theta_jn"], -1.0, 1.0)
+        dec = torch.asin(torch.clamp(sin_dec, -1.0, 1.0))
+        lam_f, beta_f, psi_f = self._to_frame(ra, dec, psi)
+        s = torch.sin(beta_f)
+        if inverse:
+            lam_t = lam_f + self.exchange_shift(c, s, psi_f)
+        else:
+            lam_t = lam_f - self.exchange_shift(s, c, psi_f)
+        ra_t, dec_t, psi_t = self._from_frame(lam_t, torch.asin(c), psi_f)
+        out = dict(point_dict)
+        out["ra"] = torch.where(e, ra_t, ra)
+        out["sin_dec"] = torch.where(e, torch.sin(dec_t), sin_dec)
+        out["psi"] = torch.where(e, psi_t, psi)
+        out["cos_theta_jn"] = torch.where(e, s, point_dict["cos_theta_jn"])
+        for key in TIME_PARAMETERS:
+            if key in point_dict:
+                out[key] = point_dict[key] + torch.where(
+                    e,
+                    self._geocenter_delay(ra, dec)
+                    - self._geocenter_delay(ra_t, dec_t),
+                    torch.zeros_like(ra),
+                )
+        return out
 
     def __call__(self, point_dict: dict, modes, inverse: bool = False) -> dict:
-        """Apply the group element ``modes`` (or its inverse) to each point."""
+        """Apply the group element ``modes`` (or its inverse) to each point.
+
+        With the exchange, mode ``m`` is ``h E**e`` (see the class
+        docstring): ``E`` first, then ``h``; the inverse ``h**-1`` first,
+        then ``E**-1``.
+        """
+        if not self.exchange:
+            return self._apply_g(point_dict, modes, inverse)
+        modes = torch.as_tensor(modes, device=point_dict["ra"].device)
+        modes = modes.expand(point_dict["ra"].shape)
+        g, e = self._split_exchange(modes)
+        if inverse:
+            return self._exchange(
+                self._apply_g(point_dict, g, True), e, inverse=True)
+        return self._apply_g(self._exchange(point_dict, e), g, False)
+
+    def _apply_g(self, point_dict: dict, modes, inverse: bool = False) -> dict:
+        """The group element ``modes`` (without the exchange's layout)."""
         ra = point_dict["ra"]
         sin_dec = point_dict["sin_dec"]
         psi = point_dict["psi"]
@@ -624,8 +758,8 @@ class TriangularDetectorGroupAction:
 
         modes = torch.as_tensor(modes, device=ra.device)
         if inverse:
-            modes = self._invert_modes(modes)
-        k, reflected, phase_step = self._decode(modes)
+            modes = self._invert_g(modes)
+        k, reflected, phase_step = self._decode_g(modes)
         k = k.to(ra.dtype)
         quarter = 0.5 * np.pi * k
 
@@ -716,6 +850,13 @@ class TriangularDetectorGroupAction:
         )
         in_quarter = torch.remainder(lam_f, _TWO_PI) < 0.5 * np.pi
         mask = in_quarter & (beta_f >= 0.0)
+        if self.exchange:
+            # the side of the diagonal |cos vartheta| = |cos theta_jn|; both
+            # are invariant under the group (b2 flips both signs)
+            s = torch.sin(beta_f)
+            c = torch.abs(point_dict["cos_theta_jn"])
+            mask = mask & ((s >= c) if self.exchange_side == "plateau"
+                           else (s <= c))
         if self.phase_reflection:
             mask = mask & (
                 torch.remainder(point_dict["phase"], _TWO_PI) < np.pi
@@ -825,6 +966,15 @@ class PrimeSpaceTriangularGroupAction:
         self._sky_R = torch.as_tensor(
             action.sky_frame_rotation, dtype=torch.float64
         )
+        #: The sky--inclination exchange (``action.exchange``): its elements
+        #: re-encode the theta_jn coordinate at the image's sky, so the
+        #: prime-space map is no longer unit-Jacobian.  :meth:`__call__` and
+        #: :meth:`preimages` then return ``(point_dict, log_det)``, and the
+        #: domain-aware pre-images (which nessai takes as unit-Jacobian) are
+        #: switched off.
+        self._exchange = bool(getattr(action, "exchange", False))
+        if self._exchange:
+            self.preimages_with_domain = None
         self.bind(prime_names)
 
     def __deepcopy__(self, memo):
@@ -854,6 +1004,61 @@ class PrimeSpaceTriangularGroupAction:
             u * (0.5 * np.pi * self._ellipse_scale) * width
             + torch.arccos(torch.clamp(cos_star, -1.0, 1.0))
         )
+
+    def _theta_lock(self, ra, sin_dec):
+        """``(theta*, k)`` of the theta_jn coordinate at the sky: ``theta_jn
+        = k u + theta*`` (``"angle"`` / angle-sine) or ``cos theta_jn = k u +
+        cos iota*`` (``"cos"``); ``theta*`` is the lock's angle."""
+        if self._ellipse is None:
+            half = torch.full_like(ra, 0.5 * np.pi)
+            return half, half
+        cos_raw = self._ellipse.cos_iota_torch(ra, sin_dec)
+        width = self._ellipse.residual_width_torch(
+            torch.abs(torch.clamp(cos_raw, -1.0, 1.0))
+        )
+        cos_star = self._ellipse.lock_centre(cos_raw)
+        if self._ellipse_coordinate == "cos":
+            return cos_star, self._ellipse_scale * width
+        return (torch.arccos(torch.clamp(cos_star, -1.0, 1.0)),
+                (0.5 * np.pi * self._ellipse_scale) * width)
+
+    def _decode_theta(self, u, ra, sin_dec):
+        """``(cos theta_jn, valid, log |d cos theta_jn / d u|)`` of the
+        theta_jn coordinate ``u`` at the sky; ``valid``: ``theta_jn`` in
+        ``[0, pi]`` before wrapping (the reparameterisation's inverse puts the
+        others out of the prior)."""
+        centre, k = self._theta_lock(ra, sin_dec)
+        if self._ellipse is not None and self._ellipse_coordinate == "cos":
+            c = k * u + centre
+            return c, torch.abs(c) <= 1.0, torch.log(k)
+        theta = k * u + centre
+        valid = (theta >= 0.0) & (theta <= np.pi)
+        log_j = torch.log(torch.clamp(torch.abs(torch.sin(theta)), min=1e-300))
+        return torch.cos(theta), valid, log_j + torch.log(k)
+
+    def _encode_theta(self, c, ra, sin_dec):
+        """``(u, log |d cos theta_jn / d u|)``: inverse of
+        :meth:`_decode_theta` on valid points."""
+        c = torch.clamp(c, -1.0, 1.0)
+        centre, k = self._theta_lock(ra, sin_dec)
+        if self._ellipse is not None and self._ellipse_coordinate == "cos":
+            return (c - centre) / k, torch.log(k)
+        theta = torch.arccos(c)
+        log_j = torch.log(torch.clamp(torch.sin(theta), min=1e-300))
+        return (theta - centre) / k, log_j + torch.log(k)
+
+    def _exchange_modes(self, modes, acted, aux):
+        """Modes for the action with the exchange: one per row, the
+        exchange bit cleared where ``theta_jn`` is out of its range (``E``
+        is the identity there, so a point outside the prior never maps into
+        it), and the decoded ``cos theta_jn`` in ``acted``.  Returns
+        ``(modes, exchanged)``."""
+        modes = torch.as_tensor(modes, device=acted["ra"].device)
+        modes = modes.expand(acted["ra"].shape)
+        e = torch.remainder(torch.div(modes, 8, rounding_mode="floor"), 2) == 1
+        drop = e & ~aux["theta_ok"]
+        acted["cos_theta_jn"] = aux["cos_ct"]
+        return torch.where(drop, modes - 8, modes), e & aux["theta_ok"]
 
     def _equatorial(self, u, v):
         """``(ra, sin_dec)`` of the flow's sky coordinates ``(sky_u, sky_v)``."""
@@ -1016,6 +1221,10 @@ class PrimeSpaceTriangularGroupAction:
                                "action without the phase")
         if self._theta_jn is None:
             missing.append("theta_jn")
+        if self._exchange and (phase_coordinate or self._arg_ab is not None):
+            raise NotImplementedError(
+                "the sky--inclination exchange needs a likelihood marginalised "
+                "over the phase")
         if self._t_det is None and self._time:
             missing.append("t_det")
         if missing:
@@ -1115,7 +1324,15 @@ class PrimeSpaceTriangularGroupAction:
         # a dummy.  ``sign(cos theta_jn) = -sign(u)`` is what the phase
         # coordinate needs.
         u_theta = point_dict[self._theta_jn]
-        if self._ellipse is None:
+        cos_ct = None
+        if self._exchange:
+            cos_ct, theta_ok, log_dc_du = self._decode_theta(
+                u_theta, ra, sin_dec)
+            sign_ct = torch.sign(cos_ct)
+            sign_ct = torch.where(
+                sign_ct == 0, torch.ones_like(sign_ct), sign_ct
+            )
+        elif self._ellipse is None:
             sign_ct = -torch.sign(u_theta)
         else:
             sign_ct = torch.sign(self._cos_theta_jn(u_theta, ra, sin_dec))
@@ -1158,12 +1375,16 @@ class PrimeSpaceTriangularGroupAction:
             "phase_inv": phase,
             "sign_ct": sign_ct,
         }
+        if cos_ct is not None:
+            aux.update(cos_ct=cos_ct, theta_ok=theta_ok, log_dc_du=log_dc_du)
         return acted, aux
 
-    def _encode(self, point_dict, mapped, aux, domain=None):
+    def _encode(self, point_dict, mapped, aux, domain=None, logdet=None):
         """The images' prime dict; with ``domain`` (a list) on the
         sheet-residual path, also appends :meth:`in_fundamental_domain` of
-        each image, from the terms the encoding computes (no re-decoding)."""
+        each image, from the terms the encoding computes (no re-decoding).
+        With ``logdet`` (a list) and the exchange, appends the log-Jacobian
+        of the prime-space map."""
         out = dict(point_dict)
 
         ra_t = mapped["ra"]
@@ -1197,6 +1418,19 @@ class PrimeSpaceTriangularGroupAction:
 
         u = point_dict[self._theta_jn]
         out[self._theta_jn] = torch.where(aux["reflected"], -u, u)
+        if "exchanged" in aux:
+            # E moves cos(theta_jn) off the lock: re-encode it at the
+            # image's sky.  The physical map has unit Jacobian in (ra,
+            # sin_dec, cos theta_jn, psi), the sky and psi coordinates have
+            # sky-independent ones, so the prime-space log-Jacobian is
+            # log |dc/du| at the input minus at the output.
+            ex = aux["exchanged"]
+            u_e, log_out = self._encode_theta(
+                mapped["cos_theta_jn"], ra_t, sin_dec_t)
+            out[self._theta_jn] = torch.where(ex, u_e, out[self._theta_jn])
+            if logdet is not None:
+                logdet.append(torch.where(
+                    ex, aux["log_dc_du"] - log_out, torch.zeros_like(u_e)))
 
         if self._phi_jl_pair is not None:
             for n in self._phi_jl_pair:
@@ -1313,11 +1547,17 @@ class PrimeSpaceTriangularGroupAction:
 
     def __call__(self, point_dict, modes, inverse: bool = False):
         acted, aux = self._decode(point_dict)
+        if self._exchange:
+            modes, aux["exchanged"] = self._exchange_modes(modes, acted, aux)
         mapped = self._action(acted, modes, inverse=inverse)
         aux["reflected"], aux["phase_step"] = self._mode_masks(
             modes, inverse
         )
-        return self._encode(point_dict, mapped, aux)
+        if not self._exchange:
+            return self._encode(point_dict, mapped, aux)
+        logdet = []
+        out = self._encode(point_dict, mapped, aux, logdet=logdet)
+        return out, logdet[0]
 
     def _tiled_preimages(self, point_dict, k):
         """The inputs of :meth:`_encode` for :meth:`preimages`: ``(tiled,
@@ -1336,6 +1576,8 @@ class PrimeSpaceTriangularGroupAction:
         tiled = {n: tile(t) for n, t in point_dict.items()}
         device = next(iter(point_dict.values())).device
         modes = torch.arange(k, device=device).repeat_interleave(b)
+        if self._exchange:
+            modes, aux["exchanged"] = self._exchange_modes(modes, acted, aux)
         mapped = self._action(acted, modes, inverse=True)
         aux["reflected"], aux["phase_step"] = self._mode_masks(modes, True)
         return tiled, mapped, aux, b, device
@@ -1347,7 +1589,11 @@ class PrimeSpaceTriangularGroupAction:
         point decoded once rather than ``k`` times: the decoding does not
         depend on the element."""
         tiled, mapped, aux, _, _ = self._tiled_preimages(point_dict, k)
-        return self._encode(tiled, mapped, aux)
+        if not self._exchange:
+            return self._encode(tiled, mapped, aux)
+        logdet = []
+        out = self._encode(tiled, mapped, aux, logdet=logdet)
+        return out, logdet[0]
 
     def preimages_with_domain(self, point_dict, k):
         """:meth:`preimages` and, for each row, whether the pre-image is in
@@ -1405,7 +1651,8 @@ class PrimeSpaceTriangularGroupAction:
         # _decode carries a dummy cos(theta_jn) (the action only flips it);
         # a base predicate that reads it needs its sign
         acted = dict(acted)
-        acted["cos_theta_jn"] = aux["sign_ct"]
+        acted["cos_theta_jn"] = (aux["cos_ct"] if self._exchange
+                                 else aux["sign_ct"])
         if self._arg_ab is not None:
             # (arg_alpha, arg_beta) are a bijective image of (psi, phase), so the
             # base predicate's raw psi / phase cuts (psi in [0, pi/2), phase in
@@ -3134,8 +3381,14 @@ def make_triangular_group_flow_proposal(
     reference_epoch=None,
     base_action=None,
     sheet_phase=None,
+    exchange=False,
+    exchange_side="plateau",
 ):
     """Build a ``FlowProposal`` subclass wired for the triangular-detector group mixture.
+
+    ``exchange`` / ``exchange_side``: also fold the sky--inclination exchange
+    (see :class:`TriangularDetectorGroupAction`); needs a likelihood
+    marginalised over the phase.
 
     ``base_action`` (optional): the physical-space group action to use instead
     of a :class:`TriangularDetectorGroupAction` built from ``plane_normal``
@@ -3354,7 +3607,11 @@ def make_triangular_group_flow_proposal(
             polarisation_quarter=polarisation_quarter,
             polarisation_offset=polarisation_offset,
             phase=has_phase,
+            exchange=exchange,
+            exchange_side=exchange_side,
         )
+    elif exchange and not getattr(base_action, "exchange", False):
+        raise ValueError("exchange=True with a base_action without it")
 
     prime_names = _prime_parameter_names(
         names, reference_time, vertex=vertex,
@@ -3550,6 +3807,8 @@ class ETTriangleGroupAction(TriangularDetectorGroupAction):
         polarisation_quarter=False,
         polarisation_offset=0.0,
         phase=True,
+        exchange=False,
+        exchange_side="plateau",
     ):
         super().__init__(
             reference_time,
@@ -3562,6 +3821,8 @@ class ETTriangleGroupAction(TriangularDetectorGroupAction):
             polarisation_quarter=polarisation_quarter,
             polarisation_offset=polarisation_offset,
             phase=phase,
+            exchange=exchange,
+            exchange_side=exchange_side,
         )
 
 
@@ -3600,6 +3861,8 @@ def make_et_group_flow_proposal(
     waveform_phase=None,
     reference_epoch=None,
     sheet_phase=None,
+    exchange=False,
+    exchange_side="plateau",
 ):
     """:func:`make_triangular_group_flow_proposal` with the ET-EMR geometry."""
     return make_triangular_group_flow_proposal(
@@ -3639,4 +3902,6 @@ def make_et_group_flow_proposal(
         waveform_phase=waveform_phase,
         reference_epoch=reference_epoch,
         sheet_phase=sheet_phase,
+        exchange=exchange,
+        exchange_side=exchange_side,
     )
