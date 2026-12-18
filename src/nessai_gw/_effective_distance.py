@@ -32,7 +32,7 @@ sub-detectors, but ``|R_k0|`` singles out one sub-detector and depends on
 it.
 
 ``|R_k|`` is invariant under every element of the triangular group
-(:class:`nessai_gw.group_mixture.TriangularDetectorGroupAction`: the quarter
+(:mod:`nessai_gw.folds`: the quarter
 turn sends ``Z -> -Z``, the plane reflection ``Z -> conj Z`` together with
 ``cos iota -> -cos iota``) -- exactly for a planar triangle of any in-plane
 orientation, to ~1e-3 on the real ET-EMR tensors -- and exactly under the

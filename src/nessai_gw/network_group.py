@@ -13,10 +13,9 @@ detector's (2, 2)-mode response unchanged whatever the detector geometry.
 Its square ``g^2 : phase -> phase + pi`` is the familiar ``(2, 2)``
 reflection.  Higher modes break it weakly, which the mixture absorbs in its
 per-element weights (and importance sampling corrects exactly), just as on the
-triangular path.  This module provides that 4-element group
-(:class:`PolarisationPhaseGroupAction`,
-:class:`PrimeSpacePolarisationPhaseAction`) together with the coordinates a
-separated network wants:
+triangular path.  The proposal folds that group (the network preset of
+:mod:`nessai_gw.folds`, ``a`` alone) on the coordinates a separated network
+wants:
 
 * **time at the SNR-weighted barycentre.**  ``t_bar = geocent_time +
   delay(n; r_bar)`` with ``r_bar = sum_i w_i r_i``, ``w_i ~ rho_i**2``.
@@ -64,12 +63,10 @@ from __future__ import annotations
 import inspect
 
 import numpy as np
-import torch
 
 from . import nessai_logger
 from ._geometry import greenwich_mean_sidereal_time
 from .group_mixture import (
-    _DELTA_PHASE_SCALE,
     _MIN_CANON_STD,
     POLARISATION_PHASE_CIRCLE,
     CircularCanonicalTransform,
@@ -87,9 +84,6 @@ from .group_mixture import (
 logger = nessai_logger.getChild(__name__)
 
 _TWO_PI = 2.0 * np.pi
-
-#: Size of the polarisation/phase group.
-POLARISATION_PHASE_GROUP_SIZE = 4
 
 #: Interferometers closer than this (metres) are one site (ET's triangle arms
 #: are ~10 km apart; the closest planned separated sites are ~1000 km).
@@ -287,148 +281,6 @@ class DetectorNetworkGeometry:
             f"{'+'.join(s['members'])} (SNR {s['snr']:.1f})" for s in self.sites
         )
         return f"DetectorNetworkGeometry({sites})"
-
-
-# ---------------------------------------------------------------------------
-# group actions
-# ---------------------------------------------------------------------------
-def _wrap(x, period):
-    """``x mod period`` in ``[0, period)``, also when rounding hits ``period``."""
-    y = torch.remainder(x, period)
-    return torch.where(y >= period, y - period, y)
-
-
-def _quarter_turns(modes, inverse, like):
-    k = torch.as_tensor(modes, device=like.device)
-    if inverse:
-        k = torch.remainder(-k, POLARISATION_PHASE_GROUP_SIZE)
-    return (0.5 * np.pi) * torch.remainder(k, 4).to(like.dtype)
-
-
-def _sign_cos(cos_theta_jn):
-    return torch.where(cos_theta_jn < 0, -1.0, 1.0).to(cos_theta_jn.dtype)
-
-
-class PolarisationPhaseGroupAction:
-    """The polarisation/phase ``Z4`` in physical coordinates.
-
-    Mode ``k`` in ``0..3`` applies ``g^k``: ``psi -> psi + k pi/2 (mod pi)``,
-    ``phase -> phase - k pi/2 (mod 2 pi)``; ``cos_theta_jn`` is unchanged and
-    only enters the fundamental domain, which is taken on the flow coordinates
-    ``psi`` and ``delta_phase = phase + sign(cos theta_jn) psi``::
-
-        (psi - psi_offset) mod pi < pi/2   and
-        (delta_phase - delta_offset) mod 2 pi < pi
-
-    ``g`` moves ``psi`` by ``pi/2`` and ``g^2`` moves ``delta_phase`` by
-    ``pi`` with ``psi`` fixed, so exactly one of the four images of a point
-    satisfies both.  The action is a piecewise translation: unit Jacobian.
-    """
-
-    parameters = ("cos_theta_jn", "psi", "phase")
-    group_size = POLARISATION_PHASE_GROUP_SIZE
-    mode_factor_sizes = (POLARISATION_PHASE_GROUP_SIZE,)
-
-    def __init__(self, psi_offset=0.0, delta_offset=0.0):
-        self.psi_offset = float(psi_offset)
-        self.delta_offset = float(delta_offset)
-
-    def __call__(self, point_dict, modes, inverse=False):
-        psi, phase = point_dict["psi"], point_dict["phase"]
-        q = _quarter_turns(modes, inverse, psi)
-        out = dict(point_dict)
-        out["psi"] = _wrap(psi + q, np.pi)
-        out["phase"] = _wrap(phase - q, _TWO_PI)
-        return out
-
-    def in_fundamental_domain(self, point_dict):
-        psi = point_dict["psi"]
-        delta = point_dict["phase"] + _sign_cos(point_dict["cos_theta_jn"]) * psi
-        return (_wrap(psi - self.psi_offset, np.pi) < 0.5 * np.pi) & (
-            _wrap(delta - self.delta_offset, _TWO_PI) < np.pi
-        )
-
-
-class PrimeSpacePolarisationPhaseAction:
-    """:class:`PolarisationPhaseGroupAction` on the prime coordinates.
-
-    Acts on ``psi_prime = (2 psi mod 2 pi) / pi - 1``
-    (:class:`~nessai_gw.reparameterisations.phase.SingleAngleReparameterisation`)
-    and ``delta_phase = (delta mod 2 pi) / pi - 1`` (``polarisation-phase``),
-    reading ``sign(cos theta_jn) = -sign(u)`` from the fixed-bounds
-    ``angle-sine`` coordinate ``u = theta_jn_prime``.  Every other
-    prime coordinate -- sky, barycentre time, distance, masses -- passes
-    through untouched, so the map is a piecewise translation of two
-    coordinates with unit Jacobian.
-
-    The fundamental domain is ``psi_prime, delta_phase in [-1, 0)`` shifted by
-    ``psi_offset`` / ``delta_offset`` (radians of ``psi`` / ``delta_phase``).
-    """
-
-    def __init__(self, prime_names, psi_offset=0.0, delta_offset=0.0):
-        self.psi_offset = float(psi_offset)
-        self.delta_offset = float(delta_offset)
-        self.group_size = POLARISATION_PHASE_GROUP_SIZE
-        self.mode_factor_sizes = (POLARISATION_PHASE_GROUP_SIZE,)
-        self.bind(prime_names)
-
-    @property
-    def sky_u_period(self):
-        """Width of the fundamental domain in ``sky_u``."""
-        return 1.0
-
-    def bind(self, prime_names):
-        names = list(prime_names)
-        self._prime_names = names
-        self._delta = next(
-            (c for c in ("delta_phase", "delta_phase_prime") if c in names),
-            None,
-        )
-        missing = [
-            n for n, ok in (
-                ("psi_prime", "psi_prime" in names),
-                ("delta_phase", self._delta is not None),
-                ("theta_jn_prime", "theta_jn_prime" in names),
-            ) if not ok
-        ]
-        if missing:
-            raise RuntimeError(
-                f"prime space is missing {missing}, which the polarisation/"
-                "phase group action needs (single-angle psi, "
-                "polarisation-phase phase, fixed-bounds angle-sine theta_jn); "
-                f"got {names}."
-            )
-
-    @staticmethod
-    def _sign(theta_jn_prime, dtype):
-        return torch.where(theta_jn_prime > 0, -1.0, 1.0).to(dtype)
-
-    def _decode(self, point_dict):
-        psi = _wrap((point_dict["psi_prime"] + 1.0) * (0.5 * np.pi), np.pi)
-        delta = _wrap(
-            (point_dict[self._delta] + 1.0) * np.pi / _DELTA_PHASE_SCALE,
-            _TWO_PI,
-        )
-        sign = self._sign(point_dict["theta_jn_prime"], psi.dtype)
-        return psi, delta - sign * psi, sign
-
-    def __call__(self, point_dict, modes, inverse=False):
-        psi, phase, sign = self._decode(point_dict)
-        out = dict(point_dict)
-        modes = torch.as_tensor(modes, device=psi.device)
-        q = _quarter_turns(modes, inverse, psi)
-        psi_t = _wrap(psi + q, np.pi)
-        delta_t = _wrap((phase - q + sign * psi_t) * _DELTA_PHASE_SCALE, _TWO_PI)
-        out["psi_prime"] = _wrap(2.0 * psi_t, _TWO_PI) / np.pi - 1.0
-        out[self._delta] = delta_t / np.pi - 1.0
-        return {n: out[n] for n in self._prime_names}
-
-    def in_fundamental_domain(self, point_dict):
-        psi, phase, sign = self._decode(point_dict)
-        delta = phase + sign * psi
-        return (_wrap(psi - self.psi_offset, np.pi) < 0.5 * np.pi) & (
-            _wrap(delta - self.delta_offset, _TWO_PI) < np.pi
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -637,8 +489,9 @@ def make_network_group_flow_proposal(
         with unit scales), so the base flow sees no hard prior edge.  Default
         ``True``.
     psi_offset, delta_offset : float, optional
-        Fixed seams (radians) of the base fundamental domain; see
-        :class:`PrimeSpacePolarisationPhaseAction`.
+        Fixed seams (radians) of the base fundamental domain, ``(psi -
+        psi_offset) mod pi < pi/2`` and ``(delta_phase - delta_offset) mod
+        2 pi < pi`` (:class:`nessai_gw.folds.FoldGroup`).
     n_clusters_max, flow_model_factory
         Clustered base flow, as in
         :func:`~nessai_gw.group_mixture.make_triangular_group_flow_proposal`.
@@ -697,12 +550,14 @@ def make_network_group_flow_proposal(
             "that ships nessai.flowmodel.group_mixture."
         ) from exc
 
+    from .folds import PhysicalFoldAction, PrimeSpaceFoldAction, fold_group
+
     names = list(sampling_parameters)
-    missing = sorted({"theta_jn", "psi", "phase"} - set(names))
+    missing = sorted({"theta_jn", "psi"} - set(names))
     if missing:
         raise RuntimeError(
             f"The sampling space is missing {missing}, which the "
-            "polarisation/phase group action needs."
+            "polarisation quarter turn acts on."
         )
 
     make_flow = _select_flow_model_factory(
@@ -723,10 +578,12 @@ def make_network_group_flow_proposal(
             geometry, chirp_distance and "luminosity_distance" in names
         ),
     )
-    action = PrimeSpacePolarisationPhaseAction(
-        prime_names, psi_offset=psi_offset, delta_offset=delta_offset,
-    )
-    physical = PolarisationPhaseGroupAction(psi_offset, delta_offset)
+    group = fold_group("network", None, phase="phase" in names,
+                       polarisation_offset=psi_offset,
+                       phase_offset=delta_offset)
+    action = PrimeSpaceFoldAction(group, prime_names,
+                                  sky_rotation=geometry.sky_frame_rotation)
+    physical = PhysicalFoldAction(group)
 
     if circular_sky_u and not circular_psi_phase:
         raise ValueError("circular_sky_u needs circular_psi_phase.")
@@ -746,13 +603,14 @@ def make_network_group_flow_proposal(
     if gaussianise_sky and "sky_u" in prime_names:
         canonical = SkyOctantProbit(
             prime_names,
-            u_scale=None if circular_sky_u else 1.0 / action.sky_u_period,
-            v_scale=1.0,
+            u_scale=None if circular_sky_u else action.sky_cell()[0],
+            v_scale=action.sky_cell()[1],
         )
     circles = {}
     if circular_psi_phase:
         circles["psi_prime"] = POLARISATION_PHASE_CIRCLE
-        circles[action._delta] = POLARISATION_PHASE_CIRCLE
+        if action._delta is not None:
+            circles[action._delta] = POLARISATION_PHASE_CIRCLE
     if circular_sky_u:
         # the whole circle, starting at the fundamental domain's seam
         circles["sky_u"] = (0.0, 1.0, (0.0, 1.0))

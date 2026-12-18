@@ -496,7 +496,7 @@ class PrecessingSpinReparameterisation(_SpinChartMixin, Reparameterisation):
       ``phi_jl`` with the inclination is the paper's: the improper elements of
       every nessai-gw group send ``theta_jn -> pi - theta_jn`` together with
       ``phi_jl -> phi_jl + pi`` (see
-      :class:`~nessai_gw.group_mixture.TriangularDetectorGroupAction`), which
+      :mod:`nessai_gw.folds`), which
       leaves ``phi_jl_angle`` unchanged, so the chart is invariant under every
       group action.  It reads ``theta_jn`` (``inclination``) from x-space, on
       the inverse too.  A flow fits it better than the ``cartesian`` chart.

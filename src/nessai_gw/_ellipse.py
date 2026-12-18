@@ -253,7 +253,7 @@ class PolarisationEllipse:
     # divides the residual by ``s(a)``, ``a = |cos iota*(n)|``, refitted from
     # the live points in its ``update`` as ``s(a) = sqrt(w0**2 + (w1 a)**2)``
     # and sampled onto the knots below.  The knots live on the shared
-    # ellipse, so PrimeSpaceTriangularGroupAction, handed the same instance,
+    # ellipse, so the prime-space fold action, handed the same instance,
     # reads the current width when it reconstructs ``sign(cos theta_jn)`` for
     # ``delta_phase`` (hence :meth:`__deepcopy__`).
     #: Knots of the piecewise-linear width ``s(a)`` in ``a = |cos iota*(n)|``,
@@ -318,7 +318,7 @@ class PolarisationEllipse:
     def cos_iota_torch(self, ra, sin_dec):
         """:meth:`cos_iota` for torch tensors, from ``ra`` and ``sin(dec)``.
 
-        Used by :class:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction`
+        Used by :class:`nessai_gw.folds.PrimeSpaceFoldAction`
         to recover ``sign(cos theta_jn)`` from the residual prime coordinate.
         """
         import torch

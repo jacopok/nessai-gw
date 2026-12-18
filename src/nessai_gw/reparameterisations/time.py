@@ -76,7 +76,7 @@ class DetectorCenterTimeReparameterisation(Reparameterisation):
         t_det_prime = (geocent_time + delay(ra, dec) - reference_time) / scale
 
     Because ``t_det`` is invariant under the triangular-detector group,
-    :class:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction` passes
+    :class:`nessai_gw.folds.PrimeSpaceFoldAction` passes
     this prime coordinate through unchanged.  See Tissino et al. 2026,
     arXiv:2606.04918.  For a network, ``vertex`` is the SNR-weighted
     barycentre (:mod:`nessai_gw.network_group`).

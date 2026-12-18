@@ -12,12 +12,25 @@ from nessai_gw._ellipse import PolarisationEllipse, SheetPhase  # noqa: E402
 from nessai_gw.group_mixture import (  # noqa: E402
     ET_EMR_PLANE_NORMAL,
     CircularCanonicalTransform,
-    ETTriangleGroupAction,
-    PrimeSpaceTriangularGroupAction,
     _prime_parameter_names,
     make_et_group_flow_proposal,
     triangular_group_reparameterisations,
 )
+
+
+def _load_fold_compat():
+    import importlib.util
+    import pathlib
+
+    path = next(p / "_fold_compat.py" for p in pathlib.Path(__file__).resolve().parents
+                if (p / "_fold_compat.py").exists())
+    spec = importlib.util.spec_from_file_location("_fold_compat", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_fc = _load_fold_compat()
 from nessai_gw.reparameterisations.phase import (  # noqa: E402
     SheetResidualReparameterisation,
 )
@@ -203,10 +216,10 @@ def test_reparam_update_refits_sheet():
 
 @pytest.fixture(scope="module")
 def action():
-    base = ETTriangleGroupAction(
+    base = _fc.et_group(
         reference_time=REFERENCE_TIME, polarisation_quarter=True,
         phase_reflection=True)
-    return PrimeSpaceTriangularGroupAction(base, PRIME_NAMES, sheet=_sheet())
+    return _fc.prime_action(base, PRIME_NAMES, sheet=_sheet())
 
 
 @pytest.fixture(scope="module")
@@ -612,10 +625,10 @@ def test_observed_refit_concentrates_a_wound_phase():
 
 @pytest.fixture(scope="module", params=[False, True], ids=["fixed", "hemisphere"])
 def observed_action(request):
-    base = ETTriangleGroupAction(
+    base = _fc.et_group(
         reference_time=REFERENCE_TIME, polarisation_quarter=True,
         phase_reflection=True)
-    return PrimeSpaceTriangularGroupAction(
+    return _fc.prime_action(
         base, PRIME_NAMES, sheet=_observed(hemisphere=request.param))
 
 
@@ -800,10 +813,10 @@ def test_response_fit_pins_points_on_the_profile(modes):
 
 @pytest.fixture(scope="module", params=RESPONSE_MODES, ids=lambda m: "-".join(m))
 def response_action(request):
-    base = ETTriangleGroupAction(
+    base = _fc.et_group(
         reference_time=REFERENCE_TIME, polarisation_quarter=True,
         phase_reflection=True)
-    return PrimeSpaceTriangularGroupAction(base, PRIME_NAMES,
+    return _fc.prime_action(base, PRIME_NAMES,
                                            sheet=_response(*request.param))
 
 
@@ -900,12 +913,12 @@ ELLIPSE_COORDINATES = ["angle", "cos"]
 
 
 def _ellipse_action(phase_mode, coordinate, moved, lock_slope=1.0):
-    base = ETTriangleGroupAction(
+    base = _fc.et_group(
         reference_time=REFERENCE_TIME, polarisation_quarter=True,
         phase_reflection=True)
     ellipse = PolarisationEllipse(ET_EMR_PLANE_NORMAL, REFERENCE_TIME, FIDUCIAL)
     ellipse.set_lock_slope(lock_slope)
-    action = PrimeSpaceTriangularGroupAction(
+    action = _fc.prime_action(
         base, PRIME_NAMES, sheet=_response("sky", phase_mode), ellipse=ellipse,
         ellipse_coordinate=coordinate)
     if moved:
@@ -936,7 +949,11 @@ def test_ellipse_response_action_round_trip_and_domain(phase_mode, coordinate, m
             d = torch.remainder(back[name] - prime_points[name], period)
             assert torch.minimum(d, period - d).max() < 1e-8, (g, name)
         count += action.in_fundamental_domain(fwd).float()
-    assert torch.all(count == 1), count.unique(return_counts=True)
+    # a theta_jn residual outside the prior is in no domain (and left alone)
+    valid = action._decode(prime_points)[1]["valid"]
+    assert 0.3 < float(valid.float().mean()) < 1
+    assert torch.all(count[valid] == 1), count[valid].unique(return_counts=True)
+    assert torch.all(count[~valid] == 0)
 
 
 @pytest.mark.parametrize("lock_slope", [1.0, 0.4], ids=["lock", "partial-lock"])
@@ -1047,7 +1064,7 @@ def test_independent_copy_of_shared_fits():
 
     from nessai_gw._ellipse import INDEPENDENT_COPY
 
-    action = _ellipse_action("sky", "angle", moved=False)
+    action = _ellipse_action("sky", "angle", moved=False)._new
     ellipse, sheet = action._ellipse, action._sheet
     reparam = SimpleNamespace(ellipse=ellipse, sheet=sheet)
     holder = SimpleNamespace(action=action, reparam=reparam)
@@ -1118,9 +1135,9 @@ def test_psi_only_reparam_refits_without_the_phase():
 
 @pytest.fixture(scope="module")
 def psi_only_action():
-    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME, polarisation_quarter=True,
+    base = _fc.et_group(reference_time=REFERENCE_TIME, polarisation_quarter=True,
                                  phase=False)
-    return PrimeSpaceTriangularGroupAction(base, PSI_ONLY_PRIME_NAMES, time=False,
+    return _fc.prime_action(base, PSI_ONLY_PRIME_NAMES, time=False,
                                            sheet=_response())
 
 

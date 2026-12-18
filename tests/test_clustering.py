@@ -13,6 +13,8 @@ from nessai_gw.clustering import (
     rank_gaussianise,
     split_coordinates,
 )
+from nessai_gw.folds import (PhysicalFoldAction, PrimeSpaceFoldAction,
+                             fold_group, triangle_frame)
 
 
 def _two_populations(n_plateau=3000, n_clump=3000, n_extra=6, seed=0):
@@ -181,20 +183,20 @@ def test_hold_structure_keeps_k():
     assert w._k_want(t, None, None, None) == 1
 
 
+def _et_group():
+    """ET-Delta's fold group (a, b1, b2), with the phase."""
+    from nessai_gw.group_mixture import ET_EMR_PLANE_NORMAL, ET_EMR_VERTEX
+
+    return fold_group("triangle", triangle_frame(
+        ET_EMR_PLANE_NORMAL, ET_EMR_VERTEX, 1187008882.4))
+
+
 def test_action_split_coordinates_angle_sine():
     """The prime-space action decodes (cos theta_jn, z) from the angle-sine
     coordinate and sky_v."""
-    from nessai_gw.group_mixture import (
-        ETTriangleGroupAction,
-        PrimeSpaceTriangularGroupAction,
-    )
-
-    base = ETTriangleGroupAction(
-        reference_time=1187008882.4, polarisation_quarter=True
-    )
     names = ["sky_u", "sky_v", "psi_prime", "delta_phase", "theta_jn_prime",
              "t_det"]
-    action = PrimeSpaceTriangularGroupAction(base, names)
+    action = PrimeSpaceFoldAction(_et_group(), names)
     theta = torch.tensor([0.1, 1.2, 2.0, 3.0], dtype=torch.float64)
     v = torch.tensor([0.05, 0.3, 0.6, 0.9], dtype=torch.float64)
     pts = dict(
@@ -227,11 +229,7 @@ def test_split_gain_is_state_and_survives_reset_carry_over():
 def test_make_diagonal_split_cluster_flow_sets_attributes():
     from nessai.flowmodel.group_mixture import ClusteredGroupMixtureFlowModel
 
-    from nessai_gw.group_mixture import ETTriangleGroupAction
-
-    action = ETTriangleGroupAction(
-        reference_time=1187008882.4, polarisation_quarter=True
-    )
+    action = PhysicalFoldAction(_et_group())
     kw = dict(
         group_action_fn=action,
         group_size=action.group_size,
@@ -391,11 +389,7 @@ def test_shrink_reset_held():
 
 
 def test_make_diagonal_split_cluster_flow_forwards_freeze_options():
-    from nessai_gw.group_mixture import ETTriangleGroupAction
-
-    action = ETTriangleGroupAction(
-        reference_time=1187008882.4, polarisation_quarter=True
-    )
+    action = PhysicalFoldAction(_et_group())
     cls = make_diagonal_split_cluster_flow(
         freeze_min_size=150,
         importance_weights=True,

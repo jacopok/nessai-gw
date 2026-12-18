@@ -12,14 +12,29 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from nessai_gw.group_mixture import (  # noqa: E402
-    ETTriangleGroupAction,
-    PrimeSpaceTriangularGroupAction,
-    TriangularDetectorGroupAction,
     _prime_parameter_names,
     recommended_polarisation_offset,
     triangular_group_reparameterisations,
     make_et_group_flow_proposal,
 )
+
+
+def _load_fold_compat():
+    import importlib.util
+    import pathlib
+
+    path = next(p / "_fold_compat.py" for p in pathlib.Path(__file__).resolve().parents
+                if (p / "_fold_compat.py").exists())
+    spec = importlib.util.spec_from_file_location("_fold_compat", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_fc = _load_fold_compat()
+
+#: the ET triangle's group with the phase: a (4) x b1 (4) x b2 (2)
+ET_GROUP_SIZE = 32
 
 REFERENCE_TIME = 1187008882.4
 
@@ -109,31 +124,27 @@ def prime_points():
     }
 
 
-def test_et_action_is_triangular_subclass():
-    assert issubclass(ETTriangleGroupAction, TriangularDetectorGroupAction)
-
-
 @pytest.fixture(scope="module")
 def prime_action():
-    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME)
-    return PrimeSpaceTriangularGroupAction(base, PRIME_NAMES)
+    base = _fc.et_group(reference_time=REFERENCE_TIME)
+    return _fc.prime_action(base, PRIME_NAMES)
 
 
 @pytest.fixture(scope="module")
 def prime_action_16():
-    base = ETTriangleGroupAction(
+    base = _fc.et_group(
         reference_time=REFERENCE_TIME, phase_reflection=True
     )
-    return PrimeSpaceTriangularGroupAction(base, PRIME_NAMES)
+    return _fc.prime_action(base, PRIME_NAMES)
 
 
 def test_prime_space_action_missing_coordinate():
-    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME)
-    with pytest.raises(RuntimeError, match="prime space is missing"):
-        PrimeSpaceTriangularGroupAction(base, ["sky_u", "sky_v"])
+    base = _fc.et_group(reference_time=REFERENCE_TIME)
+    with pytest.raises(RuntimeError, match="PhysicalFoldAction"):
+        _fc.prime_action(base, ["sky_u", "sky_v"])
 
 
-@pytest.mark.parametrize("g", range(ETTriangleGroupAction.group_size))
+@pytest.mark.parametrize("g", range(ET_GROUP_SIZE))
 def test_prime_space_action_inverse_round_trip(prime_action, prime_points, g):
     n = len(prime_points["t_det"])
     modes = torch.full((n,), g, dtype=torch.long)
@@ -159,7 +170,7 @@ def test_prime_space_action_t_det_invariant(prime_action, prime_points):
     """The detector-centre arrival time is carried through untouched by every
     group element (Tissino et al. 2026, arXiv:2606.04918)."""
     n = len(prime_points["t_det"])
-    for g in range(ETTriangleGroupAction.group_size):
+    for g in range(ET_GROUP_SIZE):
         modes = torch.full((n,), g, dtype=torch.long)
         mapped = prime_action(prime_points, modes)
         assert torch.equal(mapped["t_det"], prime_points["t_det"]), g
@@ -181,7 +192,7 @@ def _to_physical(points):
     # Flow sky coordinates are detector-frame; rotate back to equatorial to
     # match PrimeSpaceTriangularGroupAction._decode.
     _R = torch.as_tensor(
-        ETTriangleGroupAction(
+        _fc.et_group(
             reference_time=REFERENCE_TIME
         ).sky_frame_rotation
     )
@@ -219,22 +230,10 @@ def _delta_phase_from_physical(phys):
     )
 
 
-def test_prime_space_action_physical_phase_invariant(prime_action, prime_points):
-    """The group-invariant physical ``phase`` is unchanged by every element."""
-    n = len(prime_points["t_det"])
-    phase0 = _to_physical(prime_points)["phase"]
-    for g in range(ETTriangleGroupAction.group_size):
-        modes = torch.full((n,), g, dtype=torch.long)
-        mapped = prime_action(prime_points, modes)
-        d = torch.remainder(_to_physical(mapped)["phase"] - phase0, 2 * np.pi)
-        d = torch.minimum(d, 2 * np.pi - d)
-        assert d.max() < 1e-5, g
-
-
 def test_prime_space_action_preserves_radii(prime_action, prime_points):
     n = len(prime_points["t_det"])
     r_psi = torch.hypot(prime_points["psi_x"], prime_points["psi_y"])
-    for g in range(ETTriangleGroupAction.group_size):
+    for g in range(ET_GROUP_SIZE):
         modes = torch.full((n,), g, dtype=torch.long)
         mapped = prime_action(prime_points, modes)
         r_psi_t = torch.hypot(mapped["psi_x"], mapped["psi_y"])
@@ -252,7 +251,7 @@ def test_prime_space_action_delta_phase_matches_physical(
     n = len(prime_points["t_det"])
     base = prime_action._action
     phys0 = _to_physical(prime_points)
-    for g in range(ETTriangleGroupAction.group_size):
+    for g in range(ET_GROUP_SIZE):
         modes = torch.full((n,), g, dtype=torch.long)
         phys = base(phys0, modes)
         want = _delta_phase_from_physical(phys)
@@ -275,25 +274,6 @@ def test_prime_space_action_16_inverse_round_trip(
         assert torch.allclose(
             back[name], prime_points[name], atol=1e-6, rtol=1e-6
         ), (g, name)
-
-
-def test_prime_space_action_16_physical_phase(prime_action_16, prime_points):
-    """Physical phase is invariant mod 2pi for modes 0..7 and shifted by pi
-    for modes 8..15 (invariant mod pi across all 16)."""
-    n = len(prime_points["t_det"])
-    phase0 = _to_physical(prime_points)["phase"]
-    for g in range(16):
-        modes = torch.full((n,), g, dtype=torch.long)
-        mapped = prime_action_16(prime_points, modes)
-        got = _to_physical(mapped)["phase"]
-        shift = np.pi if g >= 8 else 0.0
-        d = torch.remainder(got - phase0 - shift, 2 * np.pi)
-        d = torch.minimum(d, 2 * np.pi - d)
-        assert d.max() < 1e-5, g
-        # always invariant modulo pi
-        dpi = torch.remainder(got - phase0, np.pi)
-        dpi = torch.minimum(dpi, np.pi - dpi)
-        assert dpi.max() < 1e-5, g
 
 
 def test_prime_space_action_16_delta_phase_matches_physical(
@@ -328,27 +308,9 @@ def _in_domain_count(action, prime_points, group_size):
 def test_prime_space_fundamental_domain_partitions_orbit(
     prime_action, prime_points
 ):
-    """Exactly one of the 8 orbit images is canonical (generic points)."""
-    count = _in_domain_count(prime_action, prime_points, 8)
+    """Exactly one of the orbit's images is canonical (generic points)."""
+    count = _in_domain_count(prime_action, prime_points, ET_GROUP_SIZE)
     assert torch.all(count == 1), count.unique(return_counts=True)
-
-
-def test_prime_space_16_fundamental_domain_partitions_orbit(
-    prime_action_16, prime_points
-):
-    """With ``phase_reflection`` exactly one of the 16 orbit images is
-    canonical, and it is the one with ``delta_phase in [0, pi)`` -- i.e. the
-    Z2 is folded on the flow coordinate, not the (unconstrained) raw phase."""
-    count = _in_domain_count(prime_action_16, prime_points, 16)
-    assert torch.all(count == 1), count.unique(return_counts=True)
-
-    n = len(prime_points["t_det"])
-    for g in range(16):
-        modes = torch.full((n,), g, dtype=torch.long)
-        image = prime_action_16(prime_points, modes)
-        canon = prime_action_16.in_fundamental_domain(image)
-        dphase = _decode_delta_phase(image["delta_phase"])
-        assert torch.all(dphase[canon] < np.pi + 1e-6), g
 
 
 # ---------------------------------------------------------------------------
@@ -414,15 +376,10 @@ def test_prime_parameter_names_arg_alpha_beta():
     assert "psi_x" not in prime and "psi_prime" not in prime
 
 
-@pytest.fixture(scope="module", params=[False, True],
-                ids=["group8", "group32"])
-def arg_ab_action(request):
-    base = ETTriangleGroupAction(
-        reference_time=REFERENCE_TIME,
-        polarisation_quarter=request.param,
-        phase_reflection=request.param,
-    )
-    return PrimeSpaceTriangularGroupAction(base, ARG_AB_PRIME_NAMES)
+@pytest.fixture(scope="module")
+def arg_ab_action():
+    base = _fc.et_group(reference_time=REFERENCE_TIME)
+    return _fc.prime_action(base, ARG_AB_PRIME_NAMES)
 
 
 def test_arg_ab_action_detected(arg_ab_action):
@@ -506,13 +463,13 @@ def test_make_et_group_flow_proposal(phase_reflection):
         BNS_PARAMETERS,
         REFERENCE_TIME,
         phase_reflection=phase_reflection,
-        polarisation_quarter=False,
     )
     from nessai.proposal import FlowProposal
     from nessai.flowmodel.group_mixture import GroupFlowProposalMixin
     from nessai_gw.proposals import GWReparamMixin
 
-    assert cls._FlowModelClass.group_size == (16 if phase_reflection else 8)
+    # phase_reflection is a**2, in the group either way
+    assert cls._FlowModelClass.group_size == 32
     assert cls.__qualname__ == "TriangularGroupFlowProposal"
     assert cls.__module__ == "nessai_gw.group_mixture"
     assert issubclass(cls, (GWReparamMixin, GroupFlowProposalMixin, FlowProposal))
@@ -531,7 +488,7 @@ def test_fundamental_domain_is_sky_sub_square(prime_action, prime_points):
     in the equal-area sub-square ``sky_u < 1/4``, ``sky_v < 1/2``."""
     n = len(prime_points["t_det"])
     seen = torch.zeros(n, dtype=torch.bool)
-    for g in range(8):
+    for g in range(ET_GROUP_SIZE):
         modes = torch.full((n,), g, dtype=torch.long)
         image = prime_action(prime_points, modes)
         canon = prime_action.in_fundamental_domain(image)
@@ -542,17 +499,16 @@ def test_fundamental_domain_is_sky_sub_square(prime_action, prime_points):
 
 
 def test_azimuth_offset_rotates_frame_and_moves_seam():
-    a0 = ETTriangleGroupAction(reference_time=REFERENCE_TIME)
+    a0 = _fc.et_group(reference_time=REFERENCE_TIME)
     off = 0.6
-    a1 = ETTriangleGroupAction(
+    a1 = _fc.et_group(
         reference_time=REFERENCE_TIME, azimuth_offset=off
     )
     # e3 (normal) unchanged; e1/e2 rotated by `off` about e3
-    np.testing.assert_allclose(a1._basis_np[2], a0._basis_np[2], atol=1e-12)
+    b0, b1 = a0.frame.basis, a1.frame.basis
+    np.testing.assert_allclose(b1[2], b0[2], atol=1e-12)
     c, s = np.cos(off), np.sin(off)
-    np.testing.assert_allclose(
-        a1._basis_np[0], c * a0._basis_np[0] + s * a0._basis_np[1], atol=1e-12
-    )
+    np.testing.assert_allclose(b1[0], c * b0[0] + s * b0[1], atol=1e-12)
     # sky_frame_rotation follows, still orthogonal
     np.testing.assert_allclose(
         a1.sky_frame_rotation @ a1.sky_frame_rotation.T, np.eye(3), atol=1e-10
@@ -597,7 +553,7 @@ def test_polarisation_offset_moves_the_seam_not_the_group_action():
                 cos_theta_jn=cos_theta_jn, phase=phase)
 
     for offset in (0.0, 0.4, -0.9, np.pi / 2, 2.3):
-        action = ETTriangleGroupAction(
+        action = _fc.et_group(
             reference_time=REFERENCE_TIME, polarisation_quarter=True,
             polarisation_offset=offset,
         )
@@ -613,10 +569,10 @@ def test_polarisation_offset_moves_the_seam_not_the_group_action():
 
 
 def test_polarisation_offset_default_matches_unshifted_behaviour():
-    action0 = ETTriangleGroupAction(
+    action0 = _fc.et_group(
         reference_time=REFERENCE_TIME, polarisation_quarter=True,
     )
-    action1 = ETTriangleGroupAction(
+    action1 = _fc.et_group(
         reference_time=REFERENCE_TIME, polarisation_quarter=True,
         polarisation_offset=0.0,
     )
@@ -648,7 +604,7 @@ PRIME_NAMES_2D = [
 
 
 def _et_action(phase_reflection=False):
-    return ETTriangleGroupAction(
+    return _fc.et_group(
         reference_time=REFERENCE_TIME, phase_reflection=phase_reflection
     )
 
@@ -790,8 +746,8 @@ def test_single_angle_reparameterisation_round_trip():
 
 def test_prime_space_action_single_psi_matches_pair(prime_points):
     base = _et_action(phase_reflection=True)
-    a_pair = PrimeSpaceTriangularGroupAction(base, PRIME_NAMES)
-    a_single = PrimeSpaceTriangularGroupAction(base, PRIME_NAMES_PSI1)
+    a_pair = _fc.prime_action(base, PRIME_NAMES)
+    a_single = _fc.prime_action(base, PRIME_NAMES_PSI1)
     assert a_single._psi_single and not a_pair._psi_single
 
     # recover physical psi from the pair, build the single-coord input
@@ -836,32 +792,11 @@ def test_make_et_group_flow_proposal_psi_single():
     assert "psi_prime" in dflt
 
 
-# ---------------------------------------------------------------------------
-# 32-element group: the {psi+pi/2, phase-pi/2} polarisation/phase quarter turn
-# ---------------------------------------------------------------------------
-def test_polarisation_quarter_group_size_and_decode():
-    a = _et_action()
-    assert a.group_size == 8
-    a16 = _et_action(phase_reflection=True)
-    assert a16.group_size == 16
-    aq = ETTriangleGroupAction(
-        reference_time=REFERENCE_TIME, polarisation_quarter=True
-    )
-    assert aq.group_size == 32 and aq.phase_reflection  # implies phase_reflection
-    modes = torch.arange(32)
-    k, refl, step = aq._decode(modes)
-    assert torch.equal(step, torch.div(modes, 8, rounding_mode="floor"))
-    # every element composed with its inverse is the identity, inverse is a perm
-    inv = aq.invert_modes(modes)
-    assert torch.equal(aq.invert_modes(inv), modes)
-    assert sorted(inv.tolist()) == list(range(32))
-
-
 def _pq_prime_action():
-    base = ETTriangleGroupAction(
+    base = _fc.et_group(
         reference_time=REFERENCE_TIME, polarisation_quarter=True
     )
-    return PrimeSpaceTriangularGroupAction(base, PRIME_NAMES)
+    return _fc.prime_action(base, PRIME_NAMES)
 
 
 def test_polarisation_quarter_prime_action_round_trip(prime_points):
@@ -912,11 +847,11 @@ def test_make_et_group_flow_proposal_polarisation_quarter():
     # on by default
     dflt = make_et_group_flow_proposal(BNS_PARAMETERS, REFERENCE_TIME)
     assert dflt._FlowModelClass.group_size == 32
-    off = make_et_group_flow_proposal(
-        BNS_PARAMETERS, REFERENCE_TIME, polarisation_quarter=False,
-        phase_reflection=True,
-    )
-    assert off._FlowModelClass.group_size == 16
+    with pytest.raises(ValueError, match="quarter turn"):
+        make_et_group_flow_proposal(
+            BNS_PARAMETERS, REFERENCE_TIME, polarisation_quarter=False,
+            phase_reflection=True,
+        )
 
 
 @requires_group_mixture
@@ -1203,7 +1138,7 @@ def test_reference_epoch_moves_every_frame(tmp_path):
     sky = next(v for v in reps.values() if hasattr(v, "set_rotation"))
     t_rep = next(v for v in reps.values()
                  if hasattr(v, "set_gmst") and not hasattr(v, "log_spread"))
-    assert action._action.gmst == pytest.approx(epoch.gmst)
+    assert action.group.frame.gmst == pytest.approx(epoch.gmst)
     assert cd.gmst == pytest.approx(epoch.gmst)
     assert t_rep._gmst == pytest.approx(epoch.gmst)
     np.testing.assert_allclose(sky._R, action.sky_frame_rotation)
@@ -1224,7 +1159,7 @@ def test_reference_epoch_moves_every_frame(tmp_path):
     t_det = live["geocent_time"] + geocenter_time_delay(
         ET_EMR_VERTEX, epoch.gmst, live["ra"], live["dec"])
     for g in (1, 2, 5, 6):
-        mapped = action(tensors, torch.full((n,), g, dtype=torch.long))
+        mapped, _ = action(tensors, torch.full((n,), g, dtype=torch.long))
         image = x_prime[:n].copy()
         for k in prime:
             image[k] = mapped[k].numpy()
@@ -1249,7 +1184,7 @@ def test_reference_epoch_moves_every_frame(tmp_path):
     action.set_gmst(merger_gmst)
     resumed.resume(_StubModel(), dict(proposal.flow_config))
     assert resumed.reference_epoch.hours == epoch.hours
-    assert action._action.gmst == pytest.approx(epoch.gmst)
+    assert action.group.frame.gmst == pytest.approx(epoch.gmst)
     x_prime_2, _ = resumed.rescale(live)
     for k in prime:
         np.testing.assert_allclose(x_prime_2[k][:n], x_prime[k][:n],
@@ -1300,8 +1235,8 @@ def test_reparameterisations_default_to_angle_sine():
 def test_prime_action_recovers_sign_cos_theta_jn(ellipse, coordinate):
     """The fold needs sign(cos theta_jn); with a residual coordinate it can no
     longer read it off the sign of the prime, so the ellipse must supply it."""
-    action = PrimeSpaceTriangularGroupAction(
-        ETTriangleGroupAction(reference_time=REFERENCE_TIME),
+    action = _fc.prime_action(
+        _fc.et_group(reference_time=REFERENCE_TIME),
         PRIME_NAMES,
         ellipse=ellipse,
         ellipse_coordinate=coordinate,
@@ -1333,9 +1268,9 @@ def test_prime_action_recovers_sign_cos_theta_jn(ellipse, coordinate):
         "theta_jn_prime": torch.as_tensor(prime),
         "t_det": torch.as_tensor(rng.uniform(-20, 20, n)),
     }
-    _, aux = action._decode(points)
+    phys, _ = action._decode(points)
     assert np.array_equal(
-        aux["sign_ct"].numpy(), np.sign(np.cos(theta_jn))
+        np.sign(phys["cos_theta_jn"].numpy()), np.sign(np.cos(theta_jn))
     )
     # the diagonal split's coordinates: cos theta_jn itself, and the sky's
     # component along the plane normal
@@ -1355,8 +1290,8 @@ def test_prime_action_sign_cos_theta_jn_with_adaptive_width(coordinate):
         ET_EMR_PLANE_NORMAL, REFERENCE_TIME, ELLIPSE_FIDUCIAL
     )
     e.set_width([0.0, 0.2, 0.6, 1.0], [0.06, 0.09, 0.3, 0.55])
-    action = PrimeSpaceTriangularGroupAction(
-        ETTriangleGroupAction(reference_time=REFERENCE_TIME),
+    action = _fc.prime_action(
+        _fc.et_group(reference_time=REFERENCE_TIME),
         PRIME_NAMES, ellipse=e, ellipse_coordinate=coordinate,
     )
     rng = np.random.default_rng(11)
@@ -1385,13 +1320,13 @@ def test_prime_action_sign_cos_theta_jn_with_adaptive_width(coordinate):
         "theta_jn_prime": torch.as_tensor(prime),
         "t_det": torch.as_tensor(rng.uniform(-20, 20, n)),
     }
-    _, aux = action._decode(points)
+    phys, _ = action._decode(points)
     assert np.array_equal(
-        aux["sign_ct"].numpy(), np.sign(np.cos(theta_jn))
+        np.sign(phys["cos_theta_jn"].numpy()), np.sign(np.cos(theta_jn))
     )
 
 
-@pytest.mark.parametrize("g", range(ETTriangleGroupAction.group_size))
+@pytest.mark.parametrize("g", range(ET_GROUP_SIZE))
 def test_prime_action_with_ellipse_width_round_trips(prime_points, g):
     """The group action round-trips with a non-trivial residual width set."""
     from nessai_gw._ellipse import PolarisationEllipse
@@ -1401,8 +1336,8 @@ def test_prime_action_with_ellipse_width_round_trips(prime_points, g):
         ET_EMR_PLANE_NORMAL, REFERENCE_TIME, ELLIPSE_FIDUCIAL
     )
     e.set_width([0.0, 0.2, 0.6, 1.0], [0.1, 0.14, 0.35, 0.6])
-    action = PrimeSpaceTriangularGroupAction(
-        ETTriangleGroupAction(reference_time=REFERENCE_TIME),
+    action = _fc.prime_action(
+        _fc.et_group(reference_time=REFERENCE_TIME),
         PRIME_NAMES, ellipse=e,
     )
     modes = torch.full(
@@ -1414,10 +1349,10 @@ def test_prime_action_with_ellipse_width_round_trips(prime_points, g):
         assert torch.allclose(back[name], prime_points[name], atol=1e-8), name
 
 
-@pytest.mark.parametrize("g", range(ETTriangleGroupAction.group_size))
+@pytest.mark.parametrize("g", range(ET_GROUP_SIZE))
 def test_prime_action_with_ellipse_round_trips(ellipse, prime_points, g):
-    action = PrimeSpaceTriangularGroupAction(
-        ETTriangleGroupAction(reference_time=REFERENCE_TIME),
+    action = _fc.prime_action(
+        _fc.et_group(reference_time=REFERENCE_TIME),
         PRIME_NAMES,
         ellipse=ellipse,
     )
@@ -1597,9 +1532,9 @@ def test_prime_space_action_leaves_cogwheel_spins_alone(prime_points):
     """In the cogwheel chart every element, the reflection included, leaves
     the spin coordinates unchanged, as the physical action (theta_jn -> pi -
     theta_jn with phi_jl -> phi_jl + pi) leaves the chart's points."""
-    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME)
+    base = _fc.et_group(reference_time=REFERENCE_TIME)
     spins = ["r1_prime", "phi_jl_angle", "phi_12_angle"]
-    action = PrimeSpaceTriangularGroupAction(base, PRIME_NAMES + spins)
+    action = _fc.prime_action(base, PRIME_NAMES + spins)
     rng = np.random.default_rng(6)
     n = len(prime_points["t_det"])
     points = dict(prime_points)
@@ -1624,7 +1559,7 @@ def test_physical_reflection_fixes_the_cogwheel_chart():
     chart = PrecessingSpinReparameterisation(
         parameters=spin_names, prior_bounds=bounds
     )
-    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME)
+    base = _fc.et_group(reference_time=REFERENCE_TIME)
     rng = np.random.default_rng(7)
     n = 400
     cos_theta = rng.uniform(-1, 1, n)
@@ -1670,9 +1605,9 @@ def test_physical_reflection_fixes_the_cogwheel_chart():
 def test_prime_space_action_shifts_phi_jl(prime_points, phi_jl_names):
     """The reflected elements send phi_jl -> phi_jl + pi; the rotations and
     the identity leave it alone, and the map is an involution on it."""
-    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME)
+    base = _fc.et_group(reference_time=REFERENCE_TIME)
     names = PRIME_NAMES + list(phi_jl_names) + ["s2_x"]
-    action = PrimeSpaceTriangularGroupAction(base, names)
+    action = _fc.prime_action(base, names)
     rng = np.random.default_rng(5)
     n = len(prime_points["t_det"])
     points = dict(prime_points)
@@ -1693,7 +1628,7 @@ def test_prime_space_action_shifts_phi_jl(prime_points, phi_jl_names):
     for g in range(base.group_size):
         modes = torch.full((n,), g, dtype=torch.long)
         mapped = action(points, modes)
-        _, reflected, _ = base.decode_modes(modes)
+        reflected = base.exponents(modes)["b2"]
         shift = np.pi if bool(reflected[0]) else 0.0
         diff = np.remainder(angle(mapped) - angle(points) - shift + np.pi, 2 * np.pi) - np.pi
         assert np.abs(diff).max() < 1e-9, g
@@ -1723,7 +1658,7 @@ def test_reference_epoch_fixed(tmp_path):
     epoch = proposal.reference_epoch
     action = proposal.flow.model.prime_space_action
     target = gmst_hours_before(action.sky_frame_merger_gmst, 2.0)
-    assert action._action.gmst == pytest.approx(target)
+    assert action.group.frame.gmst == pytest.approx(target)
     cd = next(v for v in proposal._reparameterisation.values()
               if hasattr(v, "log_spread"))
     assert cd.gmst == pytest.approx(target)
@@ -1737,7 +1672,7 @@ def test_reference_epoch_fixed(tmp_path):
     proposal.initialise()
     assert proposal.reference_epoch is epoch
     assert epoch.fixed and epoch.hours == 1.0
-    assert action._action.gmst == pytest.approx(
+    assert action.group.frame.gmst == pytest.approx(
         gmst_hours_before(action.sky_frame_merger_gmst, 1.0))
     proposal.check_state(live)
     assert epoch.hours == 1.0 and not proposal.structure_changed
@@ -1771,24 +1706,17 @@ def _marginal_prime_points(prime_points):
 
 
 def _phase_free_action():
-    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME, polarisation_quarter=True,
+    base = _fc.et_group(reference_time=REFERENCE_TIME, polarisation_quarter=True,
                                  polarisation_offset=0.3, phase=False)
-    return PrimeSpaceTriangularGroupAction(base, MARGINAL_PRIME_NAMES, time=False)
+    return _fc.prime_action(base, MARGINAL_PRIME_NAMES, time=False)
 
 
 def test_phase_free_group_is_sixteen_elements():
-    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME, polarisation_quarter=True,
+    base = _fc.et_group(reference_time=REFERENCE_TIME, polarisation_quarter=True,
                                  phase=False)
+    # without the phase a is psi -> psi + pi/2 alone, of order 2
     assert base.group_size == 16
     assert base.mode_factor_sizes == [8, 2]
-    assert not base.phase_reflection
-    # every element is its inverse's inverse, and step 1 is its own inverse
-    modes = torch.arange(16)
-    assert torch.equal(base.invert_modes(base.invert_modes(modes)), modes)
-    assert torch.equal(base.invert_modes(torch.tensor([8])), torch.tensor([8]))
-    # without the quarter turn the phase sector is gone
-    assert ETTriangleGroupAction(reference_time=REFERENCE_TIME, phase_reflection=True,
-                                 phase=False).group_size == 8
 
 
 def test_phase_free_prime_action_round_trip(prime_points):
@@ -1831,13 +1759,13 @@ def test_phase_free_quarter_turn_is_psi_plus_half_pi(prime_points):
 
 
 def test_phase_free_action_rejects_a_phase_coordinate():
-    base = ETTriangleGroupAction(reference_time=REFERENCE_TIME, polarisation_quarter=True,
+    base = _fc.et_group(reference_time=REFERENCE_TIME, polarisation_quarter=True,
                                  phase=False)
     with pytest.raises(RuntimeError):
-        PrimeSpaceTriangularGroupAction(base, MARGINAL_PRIME_NAMES + ["delta_phase"],
+        _fc.prime_action(base, MARGINAL_PRIME_NAMES + ["delta_phase"],
                                         time=False)
-    with pytest.raises(RuntimeError, match="t_det"):
-        PrimeSpaceTriangularGroupAction(base, MARGINAL_PRIME_NAMES)
+    # the detector-centre time is passed through: not needed
+    _fc.prime_action(base, MARGINAL_PRIME_NAMES)
 
 
 @requires_group_mixture

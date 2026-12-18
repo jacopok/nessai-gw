@@ -44,7 +44,7 @@ class EqualAreaSky(Reparameterisation):
         ``[-pi/2, pi/2]``.
     rotation : array_like
         ``(3, 3)`` orthogonal matrix, the Earth-fixed-equatorial -> detector
-        frame map (``TriangularDetectorGroupAction.sky_frame_rotation``).
+        frame map (``nessai_gw.folds.FoldGroup.sky_frame_rotation``).
     """
 
     one_to_one = False

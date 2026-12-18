@@ -10,16 +10,36 @@ from nessai_gw.group_mixture import (
     SkyOctantProbit,
     detector_vertex_from_geodetic,
 )
+from nessai_gw.folds import PrimeSpaceFoldAction, fold_group
 from nessai_gw.network_group import (
     DetectorNetworkGeometry,
-    PolarisationPhaseGroupAction,
-    PrimeSpacePolarisationPhaseAction,
     make_network_group_flow_proposal,
     network_group_reparameterisations,
 )
 from nessai_gw.reparameterisations.sky import EqualAreaSky
 
 REFERENCE_TIME = 1187008882.4
+
+
+def PolarisationPhaseGroupAction(psi_offset=0.0, delta_offset=0.0):
+    """The network's group: the quarter turn ``a`` alone."""
+    return fold_group("network", None, polarisation_offset=psi_offset,
+                      phase_offset=delta_offset)
+
+
+class PrimeSpacePolarisationPhaseAction:
+    """:class:`PrimeSpaceFoldAction` of the network's group, returning the
+    mapped dict alone."""
+
+    def __init__(self, prime_names, psi_offset=0.0, delta_offset=0.0):
+        self._a = PrimeSpaceFoldAction(
+            PolarisationPhaseGroupAction(psi_offset, delta_offset), prime_names)
+
+    def __call__(self, point_dict, modes, inverse=False):
+        return self._a(point_dict, modes, inverse)[0]
+
+    def in_fundamental_domain(self, point_dict):
+        return self._a.in_fundamental_domain(point_dict)
 
 
 def _l_tensor(lat, lon, xarm_azimuth):
@@ -282,7 +302,8 @@ def test_prime_action_matches_physical(prime_action, k):
     d = np.angle(np.exp(1j * (phase_o - (phase - k * np.pi / 2))))
     np.testing.assert_allclose(d, 0.0, atol=1e-12)
     for n in ("theta_jn_prime", "sky_u", "sky_v", "t_det"):
-        assert torch.equal(out[n], p[n])
+        # decoded and encoded again: equal to rounding
+        assert torch.allclose(out[n], p[n], rtol=0, atol=1e-12), n
 
 
 @pytest.mark.parametrize("k", range(4))
@@ -309,7 +330,7 @@ def test_fundamental_domain_partitions_orbits(offsets):
 
 
 def test_prime_action_missing_coordinate():
-    with pytest.raises(RuntimeError, match="delta_phase"):
+    with pytest.raises(RuntimeError, match="phase coordinate"):
         PrimeSpacePolarisationPhaseAction(["psi_prime", "theta_jn_prime"])
 
 
@@ -615,10 +636,11 @@ def test_network_proposal_initialise_train_and_draw(geometry, tmp_path, circular
         )
         resumed.flow.model.eval()
         with torch.no_grad():
-            np.testing.assert_allclose(
-                resumed.flow.model.log_prob(xs), flow.log_prob(xs),
-                rtol=1e-5, atol=1e-5,
-            )
+            # up to a constant: the resumed flow estimates the domain's mass
+            # (below one: the prior cuts theta_jn) afresh
+            d = (resumed.flow.model.log_prob(xs) - flow.log_prob(xs)).numpy()
+            assert abs(d.mean()) < 0.3
+            np.testing.assert_allclose(d - d.mean(), 0.0, atol=1e-5)
 
 
 @requires_group_mixture

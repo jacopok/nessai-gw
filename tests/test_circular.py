@@ -119,61 +119,6 @@ def test_sky_probit_v_only():
 
 
 # ---------------------------------------------------------------------------
-# ET triangle, per-expert torus basis (circular_psi_phase + allow_phase_mode)
-# ---------------------------------------------------------------------------
-def _et_torus_setup(n=3000, seed=3):
-    from nessai_gw.group_mixture import (
-        ETTriangleGroupAction,
-        PrimeSpaceTriangularGroupAction,
-        _prime_parameter_names,
-    )
-
-    names = _prime_parameter_names(
-        BNS_PARAMETERS, REFERENCE_TIME, psi_single=True
-    )
-    action = PrimeSpaceTriangularGroupAction(
-        ETTriangleGroupAction(
-            reference_time=REFERENCE_TIME, polarisation_quarter=True,
-            phase_reflection=True,
-        ),
-        names,
-    )
-    rng = np.random.default_rng(seed)
-    x = torch.as_tensor(np.column_stack([
-        rng.uniform(0, 1, n) if nm in ("sky_u", "sky_v") else rng.uniform(-1, 1, n)
-        for nm in names
-    ]))
-    out = torch.full_like(x, float("nan"))
-    found = torch.zeros(n, dtype=torch.bool)
-    for g in range(action._action.group_size):
-        d = {nm: x[:, i] for i, nm in enumerate(names)}
-        img = action(d, torch.full((n,), g, dtype=torch.long), inverse=True)
-        img = torch.stack([img[nm] for nm in names], dim=1)
-        ok = action.in_fundamental_domain(
-            {nm: img[:, i] for i, nm in enumerate(names)}
-        ).to(torch.bool) & ~found
-        out[ok] = img[ok]
-        found |= ok
-    assert found.all()
-    return names, action, out
-
-
-def _pinned(canon, names, mn, b0=0.3, sigma=0.02, seed=9):
-    """Re-draw delta' so that m x + n y = b0 (+ noise) with x free."""
-    rng = np.random.default_rng(seed)
-    ipsi, idp, ith = (names.index(k) for k in ("psi_prime", "delta_phase", "theta_jn_prime"))
-    c = canon.clone()
-    m, n = mn
-    x = (c[:, ipsi] + 1).numpy()
-    s = np.where(c[:, ith].numpy() > 0, -1.0, 1.0)
-    b = b0 + rng.normal(0, sigma, len(c))
-    k = rng.integers(0, abs(n), len(c))
-    y = np.mod((b - m * x + k) / n, 1.0)
-    c[:, idp] = torch.as_tensor(np.mod(s * y, 1.0) - 1)
-    return c
-
-
-# ---------------------------------------------------------------------------
 # ET triangle, end to end
 # ---------------------------------------------------------------------------
 BNS_PARAMETERS = [
@@ -246,8 +191,10 @@ def _check_trained_proposal(proposal, model, live, whole_domain=True):
         np.testing.assert_allclose(
             log_q, flow.log_prob(x), rtol=1e-5, atol=1e-5
         )
-    if whole_domain:  # the base frame is the fundamental domain
-        assert float(flow._log_domain_mass) == pytest.approx(0.0, abs=1e-12)
+    if whole_domain:
+        # the base frame is the fundamental domain within the prior: only
+        # the base's tail beyond theta_jn's bounds is cut
+        assert -0.2 < float(flow._log_domain_mass) <= 1e-12
     worst = live[:1].copy()
     worst["logL"] = -np.inf
     proposal.populate(worst, n_samples=200)
@@ -267,9 +214,9 @@ def _check_trained_proposal(proposal, model, live, whole_domain=True):
     with torch.no_grad():
         x, _ = flow.sample_and_log_prob(300)
         d = (rflow.log_prob(x) - flow.log_prob(x)).numpy()
-    if not whole_domain:
-        # the domain's mass is estimated afresh by the resumed flow
-        d = d - d.mean()
+    # the domain's mass (below one: the prior cuts theta_jn) is estimated
+    # afresh by the resumed flow
+    d = d - d.mean()
     np.testing.assert_allclose(d, 0.0, atol=1e-5)
     return circ
 
@@ -429,10 +376,11 @@ def test_et_proposal_circular_incompatibilities():
             BNS_PARAMETERS, REFERENCE_TIME, phase_reflection=True,
             polarisation_quarter=True, circular_standardisation=True,
         )
-    with pytest.raises(RuntimeError, match="phase_reflection"):
-        make_et_group_flow_proposal(
-            BNS_PARAMETERS, REFERENCE_TIME, phase_reflection=False,
-            polarisation_quarter=True, circular_psi_phase=True,
-        )
+    # the quarter turn's square is in every fold group: phase_reflection is
+    # no longer needed
+    make_et_group_flow_proposal(
+        BNS_PARAMETERS, REFERENCE_TIME, phase_reflection=False,
+        polarisation_quarter=True, circular_psi_phase=True,
+    )
 
 

@@ -56,7 +56,7 @@ class PolarisationEllipseReparameterisation(Reparameterisation):
     quarter turn of the source azimuth leaves ``cos iota*`` invariant and a
     reflection through the detector plane flips its sign -- exactly how
     ``cos theta_jn`` itself transforms.  The residual is therefore equivariant,
-    and :class:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction`
+    and :class:`nessai_gw.folds.PrimeSpaceFoldAction`
     negates the coordinate under a reflection.  It does need the ellipse to
     recover ``sign(cos theta_jn)`` for the ``delta_phase`` coordinate, which
     is why the same object is handed to the proposal.

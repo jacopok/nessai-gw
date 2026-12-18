@@ -114,13 +114,13 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
     The coordinate is *not* wrapped for the flow -- it is a bounded ``[-1, 1)``
     linear coordinate, which relies on the folded ``delta_phase`` lying away
     from the ``0`` / ``2*pi`` seam.
-    :class:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction` wraps it
+    :class:`nessai_gw.folds.PrimeSpaceFoldAction` wraps it
     modulo the period in prime space.
 
     The map ``phase -> delta_phase_prime`` has constant Jacobian
     ``|d delta_phase_prime / d phase| = scale / pi`` (``psi`` / ``theta_jn`` are
     held fixed -- the group action is what transforms them).
-    :class:`~nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction` recomputes
+    :class:`nessai_gw.folds.PrimeSpaceFoldAction` recomputes
     ``delta_phase`` from the group-transformed ``psi`` and ``cos theta_jn`` on
     the encode side (``sign`` flips and ``psi -> pi - psi`` under a reflection).
 
@@ -139,7 +139,7 @@ class PolarisationPhaseReparameterisation(Reparameterisation):
         (period ``pi``) folds out the ``phase -> phase + pi`` (2, 2)-mode
         degeneracy for a tighter target, at the cost of a ``2 -> 1`` map; prefer
         instead a 16-element group action
-        (:class:`nessai_gw.group_mixture.ETTriangleGroupAction` with
+        (:mod:`nessai_gw.folds` with
         ``phase_reflection=True``), which folds ``phase <-> phase + pi`` while
         this coordinate stays a clean bijection.
     observed : ObservedPhase or ResponseFit, optional
@@ -614,7 +614,7 @@ class ArgAlphaBetaReparameterisation(Reparameterisation):
     ``|d(arg_alpha, arg_beta) / d(psi, phase)| = 2 / pi**2``.  It does *not* fold
     the ``phi_c -> phi_c + pi/2`` polarisation-quarter degeneracy -- that stays a
     weight-learned factor of the group mixture
-    (:class:`~nessai_gw.group_mixture.TriangularDetectorGroupAction` with
+    (:mod:`nessai_gw.folds` with
     ``polarisation_quarter=True``), on which the group acts here by half-integer
     shifts of ``arg_alpha`` / ``arg_beta`` (and an ``alpha <-> beta`` swap under
     the plane reflection).

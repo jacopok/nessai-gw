@@ -81,7 +81,7 @@ def split_coordinates(canon, param_names):
     :meth:`DiagonalSplitClusterWrapper._split_coords` for an expert without
     a prime-space action; with one (and with the polarisation ellipse, whose
     ``theta_jn_prime`` is a residual) the action decodes ``cos theta_jn``
-    (:meth:`nessai_gw.group_mixture.PrimeSpaceTriangularGroupAction.split_coordinates`).
+    (:meth:`nessai_gw.folds.PrimeSpaceFoldAction.split_coordinates`).
     """
     canon = np.asarray(canon, dtype=float)
     p = canon[:, param_names.index("theta_jn_prime")]

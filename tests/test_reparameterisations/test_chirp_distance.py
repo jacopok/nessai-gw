@@ -18,11 +18,24 @@ from nessai_gw.group_mixture import (
     CHIRP_DISTANCE_REQUIRES,
     ET_EMR_DETECTOR_TENSORS,
     ET_EMR_PLANE_NORMAL,
-    ET_EMR_VERTEX,
-    TriangularDetectorGroupAction,
     detector_tensors,
     triangular_group_reparameterisations,
 )
+
+
+def _load_fold_compat():
+    import importlib.util
+    import pathlib
+
+    path = next(p / "_fold_compat.py" for p in pathlib.Path(__file__).resolve().parents
+                if (p / "_fold_compat.py").exists())
+    spec = importlib.util.spec_from_file_location("_fold_compat", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_fc = _load_fold_compat()
 from nessai_gw.reparameterisations import (
     ChirpDistanceReparameterisation,
     known_reparameterisations,
@@ -387,10 +400,7 @@ def test_group_invariant(tensors, tol):
     triangle, to ~1e-3 for the real ET-EMR tensors.  This is what lets the
     prime-space action pass the coordinate through untouched."""
     torch = pytest.importorskip("torch")
-    action = TriangularDetectorGroupAction(
-        REFERENCE_TIME, ET_EMR_PLANE_NORMAL, ET_EMR_VERTEX,
-        polarisation_quarter=True, azimuth_offset=0.3,
-    )
+    action = _fc.et_group(REFERENCE_TIME, azimuth_offset=0.3)
     rng = np.random.default_rng(12)
     n = 500
     pts = {
@@ -405,7 +415,7 @@ def test_group_invariant(tensors, tol):
     def abs_r(p):
         return np.abs(response_R(
             tensors, p["ra"], np.arcsin(p["sin_dec"]), p["psi"],
-            np.arccos(p["cos_theta_jn"]), action.gmst,
+            np.arccos(p["cos_theta_jn"]), action.frame.gmst,
         ))
 
     r0 = abs_r(pts)
